@@ -259,6 +259,35 @@ select {
   gap: 16px;
 }
 
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+
+.cat-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.cat-title::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--brand);
+}
+
+.card-divider {
+  border-top: 1px solid var(--line);
+  margin: 4px 0 14px;
+}
+
 .duo {
   display: grid;
   grid-template-columns: 1fr 1fr;

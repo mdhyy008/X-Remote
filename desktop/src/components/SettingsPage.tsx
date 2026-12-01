@@ -209,271 +209,288 @@ export default function SettingsPage() {
   if (!draft) return null;
 
   return (
-    <div className="page-grid">
-      <section className="card">
-        <h2>{t("外观")}</h2>
-        <div className="form">
-          <div className="field">
-            <span>{t("主题")}</span>
-            <div className="swatches">
-              {THEMES.map((th) => (
-                <button
-                  key={th.v}
-                  className={"swatch " + th.v + (draft.theme === th.v ? " active" : "")}
-                  title={t(th.l)}
-                  onClick={() => {
-                    update("theme", th.v);
-                    document.documentElement.dataset.theme = th.v;
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          <div className="field">
-            <span>{t("背景图片")}</span>
-            <div className="btn-row grow">
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                style={{ display: "none" }}
-                onChange={onFile}
-              />
-              <button className="btn small" onClick={pickBackground}>
-                {t("选择图片")}
-              </button>
-              {draft.background && (
-                <button className="btn small" onClick={() => update("background", "")}>
-                  {t("清除")}
-                </button>
+    <div className="settings-page">
+      <section className="settings-cat">
+        <h1 className="cat-title">{t("被控端")}</h1>
+        <div className="page-grid">
+          <section className="card">
+            <h2>{t("安全验证")}</h2>
+            <div className="form">
+              <div className="field">
+                <span>{t("鉴权方式")}</span>
+                <div className="seg">
+                  {AUTH_MODES.map((m) => (
+                    <button
+                      key={m.v}
+                      className={"seg-item" + (draft.authMode === m.v ? " active" : "")}
+                      onClick={() => update("authMode", m.v)}
+                    >
+                      {t(m.l)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {draft.authMode === "fixed" && (
+                <Field label={t("密码")}>
+                  <input
+                    type="text"
+                    value={draft.password}
+                    onChange={(e) => update("password", e.target.value)}
+                  />
+                </Field>
               )}
-            </div>
-          </div>
-          {draft.background && (
-            <img className="bg-preview" src={draft.background} alt="" />
-          )}
-          <div className="field">
-            <span>{t("语言")}</span>
-            <div className="seg">
-              {LANGS.map((lg) => (
-                <button
-                  key={lg.v}
-                  className={"seg-item" + (draft.language === lg.v ? " active" : "")}
-                  onClick={() => update("language", lg.v)}
-                >
-                  {t(lg.l)}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="card">
-        <h2>{t("被控权限")}</h2>
-        <div className="toggles">
-          <Toggle
-            label={t("允许控制键盘鼠标")}
-            checked={draft.allowInput}
-            onChange={(v) => update("allowInput", v)}
-          />
-          <Toggle
-            label={t("同步剪切板")}
-            checked={draft.allowClipboard}
-            onChange={(v) => update("allowClipboard", v)}
-          />
-          <Toggle
-            label={t("复制粘贴文件")}
-            checked={draft.allowFilePaste}
-            onChange={(v) => update("allowFilePaste", v)}
-          />
-          <Toggle
-            label={t("允许X文件管理")}
-            checked={draft.allowFileTransfer}
-            onChange={(v) => update("allowFileTransfer", v)}
-          />
-          <Toggle
-            label={t("使用终端")}
-            checked={draft.allowTerminal}
-            onChange={(v) => update("allowTerminal", v)}
-          />
-          <Toggle
-            label={t("远程重启")}
-            checked={draft.allowReboot}
-            onChange={(v) => update("allowReboot", v)}
-          />
-          <Toggle
-            label={t("关闭标签页时二次确认")}
-            checked={draft.confirmClose}
-            onChange={(v) => update("confirmClose", v)}
-          />
-        </div>
-      </section>
-
-      <section className="card">
-        <h2>{t("密码设置")}</h2>
-        <div className="form">
-          <div className="field">
-            <span>{t("鉴权方式")}</span>
-            <div className="seg">
-              {AUTH_MODES.map((m) => (
-                <button
-                  key={m.v}
-                  className={"seg-item" + (draft.authMode === m.v ? " active" : "")}
-                  onClick={() => update("authMode", m.v)}
-                >
-                  {t(m.l)}
-                </button>
-              ))}
-            </div>
-          </div>
-          {draft.authMode === "fixed" && (
-            <Field label={t("密码")}>
-              <input
-                type="text"
-                value={draft.password}
-                onChange={(e) => update("password", e.target.value)}
+              {draft.authMode === "otp" && (
+                <div className="row">
+                  <span className="row-label">{t("当前一次性密码")}</span>
+                  <span className="row-value pin-code">{local?.otp || "------"}</span>
+                </div>
+              )}
+              <Toggle
+                label={t("启用双重认证验证码")}
+                checked={draft.twoFactor}
+                onChange={(v) => update("twoFactor", v)}
               />
-            </Field>
-          )}
-          {draft.authMode === "otp" && (
-            <div className="row">
-              <span className="row-label">{t("当前一次性密码")}</span>
-              <span className="row-value pin-code">{local?.otp || "------"}</span>
             </div>
-          )}
-          <Toggle
-            label={t("启用双重认证验证码")}
-            checked={draft.twoFactor}
-            onChange={(v) => update("twoFactor", v)}
-          />
+            <div className="card-divider" />
+            <div className="row">
+              <span className="row-label">{t("PIN码")}</span>
+              <span className="row-value">
+                <span className="hint">{draft.pinHash ? t("已启用") : t("未启用")}</span>
+                {draft.pinHash ? (
+                  <button
+                    className="btn small"
+                    style={{ marginLeft: 10 }}
+                    onClick={() => {
+                      update("pinHash", "");
+                    }}
+                  >
+                    {t("关闭PIN码")}
+                  </button>
+                ) : (
+                  <button
+                    className="btn small"
+                    style={{ marginLeft: 10 }}
+                    onClick={() => {
+                      setPinInput("");
+                      setPinErr(false);
+                      setPinOpen(true);
+                    }}
+                  >
+                    {t("设置PIN码")}
+                  </button>
+                )}
+              </span>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>{t("被控权限")}</h2>
+            <div className="toggles">
+              <Toggle
+                label={t("允许控制键盘鼠标")}
+                checked={draft.allowInput}
+                onChange={(v) => update("allowInput", v)}
+              />
+              <Toggle
+                label={t("同步剪切板")}
+                checked={draft.allowClipboard}
+                onChange={(v) => update("allowClipboard", v)}
+              />
+              <Toggle
+                label={t("复制粘贴文件")}
+                checked={draft.allowFilePaste}
+                onChange={(v) => update("allowFilePaste", v)}
+              />
+              <Toggle
+                label={t("允许X文件管理")}
+                checked={draft.allowFileTransfer}
+                onChange={(v) => update("allowFileTransfer", v)}
+              />
+              <Toggle
+                label={t("使用终端")}
+                checked={draft.allowTerminal}
+                onChange={(v) => update("allowTerminal", v)}
+              />
+              <Toggle
+                label={t("远程重启")}
+                checked={draft.allowReboot}
+                onChange={(v) => update("allowReboot", v)}
+              />
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>{t("网络")}</h2>
+            <div className="form">
+              <Field label={t("被控端口")}>
+                <input
+                  type="number"
+                  value={draft.port}
+                  onChange={(e) => update("port", Number(e.target.value))}
+                />
+              </Field>
+              <Toggle
+                label={t("拒绝局域网扫描")}
+                checked={draft.blockDiscovery}
+                onChange={(v) => update("blockDiscovery", v)}
+              />
+              <Toggle
+                label={t("启用 IPv6 连接")}
+                checked={draft.ipv6}
+                onChange={(v) => update("ipv6", v)}
+              />
+              <Field label={t("中继服务器")}>
+                <input
+                  type="text"
+                  value={draft.relay}
+                  placeholder={t("未开放")}
+                  disabled
+                  onChange={(e) => update("relay", e.target.value)}
+                />
+              </Field>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>{t("画面")}</h2>
+            <div className="form">
+              <Toggle
+                label={t("被控时移除桌面壁纸")}
+                checked={draft.removeWallpaper}
+                onChange={(v) => update("removeWallpaper", v)}
+              />
+              <Toggle
+                label={t("启用纹理渲染")}
+                checked={draft.textureRender}
+                onChange={(v) => update("textureRender", v)}
+              />
+              <Toggle
+                label={t("启用硬件编解码")}
+                checked={draft.hardwareCodec}
+                onChange={(v) => update("hardwareCodec", v)}
+                disabled
+              />
+              <Toggle
+                label={t("启用D3D渲染")}
+                checked={draft.d3dRender}
+                onChange={(v) => update("d3dRender", v)}
+                disabled
+              />
+            </div>
+          </section>
         </div>
       </section>
 
-      <section className="card">
-        <h2>{t("PIN码解锁")}</h2>
-        <div className="row">
-          <span className="row-label">{t("PIN码")}</span>
-          <span className="row-value">
-            <span className="hint">{draft.pinHash ? "已启用" : "未启用"}</span>
-            {draft.pinHash ? (
-              <button
-                className="btn small"
-                style={{ marginLeft: 10 }}
-                onClick={() => {
-                  update("pinHash", "");
-                }}
-              >
-                {t("关闭PIN码")}
-              </button>
-            ) : (
-              <button
-                className="btn small"
-                style={{ marginLeft: 10 }}
-                onClick={() => {
-                  setPinInput("");
-                  setPinErr(false);
-                  setPinOpen(true);
-                }}
-              >
-                {t("设置PIN码")}
-              </button>
-            )}
-          </span>
+      <section className="settings-cat">
+        <h1 className="cat-title">{t("软件")}</h1>
+        <div className="page-grid">
+          <section className="card">
+            <h2>{t("外观")}</h2>
+            <div className="form">
+              <div className="field">
+                <span>{t("主题")}</span>
+                <div className="swatches">
+                  {THEMES.map((th) => (
+                    <button
+                      key={th.v}
+                      className={"swatch " + th.v + (draft.theme === th.v ? " active" : "")}
+                      title={t(th.l)}
+                      onClick={() => {
+                        update("theme", th.v);
+                        document.documentElement.dataset.theme = th.v;
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="field">
+                <span>{t("背景图片")}</span>
+                <div className="btn-row grow">
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: "none" }}
+                    onChange={onFile}
+                  />
+                  <button className="btn small" onClick={pickBackground}>
+                    {t("选择图片")}
+                  </button>
+                  {draft.background && (
+                    <button className="btn small" onClick={() => update("background", "")}>
+                      {t("清除")}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {draft.background && (
+                <img className="bg-preview" src={draft.background} alt="" />
+              )}
+              <div className="field">
+                <span>{t("语言")}</span>
+                <div className="seg">
+                  {LANGS.map((lg) => (
+                    <button
+                      key={lg.v}
+                      className={"seg-item" + (draft.language === lg.v ? " active" : "")}
+                      onClick={() => update("language", lg.v)}
+                    >
+                      {t(lg.l)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>{t("行为")}</h2>
+            <div className="toggles">
+              <Toggle
+                label={t("自动暂停不活跃会话")}
+                checked={draft.autoPause}
+                onChange={(v) => update("autoPause", v)}
+              />
+              <Toggle
+                label={t("关闭标签页时二次确认")}
+                checked={draft.confirmClose}
+                onChange={(v) => update("confirmClose", v)}
+              />
+              <Toggle
+                label={t("开机自启")}
+                checked={draft.autostart}
+                onChange={(v) => update("autostart", v)}
+              />
+            </div>
+          </section>
         </div>
       </section>
 
-      <section className="card">
-        <h2>{t("网络")}</h2>
-        <div className="form">
-          <Field label={t("被控端口")}>
-            <input
-              type="number"
-              value={draft.port}
-              onChange={(e) => update("port", Number(e.target.value))}
-            />
-          </Field>
-          <Toggle
-            label={t("拒绝局域网扫描")}
-            checked={draft.blockDiscovery}
-            onChange={(v) => update("blockDiscovery", v)}
-          />
-          <Toggle
-            label={t("自动暂停不活跃会话")}
-            checked={draft.autoPause}
-            onChange={(v) => update("autoPause", v)}
-          />
-          <Toggle
-            label={t("启用 IPv6 连接")}
-            checked={draft.ipv6}
-            onChange={(v) => update("ipv6", v)}
-          />
-          <Field label={t("中继服务器")}>
-            <input
-              type="text"
-              value={draft.relay}
-              placeholder={t("未开放")}
-              disabled
-              onChange={(e) => update("relay", e.target.value)}
-            />
-          </Field>
-        </div>
-      </section>
-
-      <section className="card">
-        <h2>{t("被控画面设置")}</h2>
-        <div className="form">
-          <Toggle
-            label={t("被控时移除桌面壁纸")}
-            checked={draft.removeWallpaper}
-            onChange={(v) => update("removeWallpaper", v)}
-          />
-          <Toggle
-            label={t("启用纹理渲染")}
-            checked={draft.textureRender}
-            onChange={(v) => update("textureRender", v)}
-          />
-          <Toggle
-            label={t("启用硬件编解码")}
-            checked={draft.hardwareCodec}
-            onChange={(v) => update("hardwareCodec", v)}
-            disabled
-          />
-          <Toggle
-            label={t("启用D3D渲染")}
-            checked={draft.d3dRender}
-            onChange={(v) => update("d3dRender", v)}
-            disabled
-          />
-          <Toggle
-            label={t("开机自启")}
-            checked={draft.autostart}
-            onChange={(v) => update("autostart", v)}
-          />
-        </div>
-      </section>
-
-      <section className="card">
-        <h2>{t("关于")}</h2>
-        <div className="rows">
-          <Row label={t("开发者")} value="明灯花月夜" />
-          <Row
-            label={t("开源地址")}
-            value="github.com/mdhyy008/X-Remote"
-            href="https://github.com/mdhyy008/X-Remote"
-          />
-          <Row
-            label={t("发布地址")}
-            value="github.com/mdhyy008/X-Remote/releases"
-            href="https://github.com/mdhyy008/X-Remote/releases"
-          />
-          <Row
-            label={t("开发初衷")}
-            multiline
-            value={t(
-              "市面上的远控软件大多要注册登录、限速、塞广告。做 X远控 只是想给局域网里的设备留一条干净直接的路：装好即用，简单、稳定、不打扰。"
-            )}
-          />
+      <section className="settings-cat">
+        <h1 className="cat-title">{t("关于")}</h1>
+        <div className="page-grid">
+          <section className="card">
+            <div className="rows">
+              <Row label={t("开发者")} value="明灯花月夜" />
+              <Row
+                label={t("开源地址")}
+                value="github.com/mdhyy008/X-Remote"
+                href="https://github.com/mdhyy008/X-Remote"
+              />
+              <Row
+                label={t("发布地址")}
+                value="github.com/mdhyy008/X-Remote/releases"
+                href="https://github.com/mdhyy008/X-Remote/releases"
+              />
+              <Row
+                label={t("开发初衷")}
+                multiline
+                value={t(
+                  "市面上的远控软件大多要注册登录、限速、塞广告。做 X远控 只是想给局域网里的设备留一条干净直接的路：装好即用，简单、稳定、不打扰。"
+                )}
+              />
+            </div>
+          </section>
         </div>
       </section>
 

@@ -37,6 +37,12 @@ const EN: Record<string, string> = {
   英文: "English",
 
   被控权限: "Permissions",
+  被控端: "Host",
+  安全验证: "Security",
+  画面: "Display",
+  软件: "Software",
+  行为: "Behavior",
+  已启用: "Enabled",
   允许控制键盘鼠标: "Keyboard & Mouse",
   同步剪切板: "Clipboard Sync",
   复制粘贴文件: "File Copy & Paste",
@@ -72,7 +78,6 @@ const EN: Record<string, string> = {
   删除: "Delete",
   加载中: "Loading",
 
-  密码设置: "Password",
   鉴权方式: "Auth Mode",
   无密码: "No Password",
   固定密码: "Fixed Password",
@@ -102,7 +107,6 @@ const EN: Record<string, string> = {
   中继服务器: "Relay Server",
   端口重启后生效: "Port applies after restart",
 
-  被控画面设置: "Host Display",
   画质: "Quality",
   流畅: "Smooth",
   均衡: "Balanced",
