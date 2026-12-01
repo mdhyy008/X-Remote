@@ -825,6 +825,10 @@ select:disabled {
   background: #0f1115;
 }
 
+.control .tb-btn {
+  width: 56px;
+}
+
 .tabbar-wrap {
   position: relative;
   flex: none;
