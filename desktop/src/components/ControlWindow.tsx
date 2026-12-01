@@ -57,6 +57,7 @@ export default function ControlWindow() {
   const [hover, setHover] = useState<{ id: number; left: number; top: number } | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   // 确认弹窗或右上角菜单展开时，暂停向被控端转发输入
   const inputBlocked = confirm !== null || menuOpen;
   const refs = useRef<Record<number, SessionHandle>>({});
@@ -93,6 +94,17 @@ export default function ControlWindow() {
       .catch(() => {});
     return () => {
       un?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const win = getCurrentWindow();
+    win.isMaximized().then(setMaximized).catch(() => {});
+    const un = win.onResized(() => {
+      win.isMaximized().then(setMaximized).catch(() => {});
+    });
+    return () => {
+      un.then((f) => f()).catch(() => {});
     };
   }, []);
 
@@ -148,9 +160,60 @@ export default function ControlWindow() {
 
   const tip = hover ? stats[hover.id] : null;
   const hovered = hover ? sessions.find((s) => s.id === hover.id) ?? null : null;
+  const activeLabel = sessions.find((s) => s.id === activeId)?.label;
 
   return (
     <div className="control">
+      <header className="titlebar" data-tauri-drag-region>
+        <span className="titlebar-title" data-tauri-drag-region>
+          {activeLabel ? `${activeLabel} - X远控` : "X远控"}
+        </span>
+        <div className="titlebar-btns">
+          <button
+            className="tb-btn"
+            title={t("最小化")}
+            onClick={() => getCurrentWindow().minimize().catch(console.error)}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+              <path d="M1.5 5h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            className="tb-btn"
+            title={t("最大化")}
+            onClick={() => getCurrentWindow().toggleMaximize().catch(console.error)}
+          >
+            {maximized ? (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <path
+                  d="M3 3h5v5H3zM2 2h5v1M2 2v5h1"
+                  stroke="currentColor"
+                  strokeWidth="1.1"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <rect x="2" y="2" width="6" height="6" rx="1" stroke="currentColor" strokeWidth="1.1" />
+              </svg>
+            )}
+          </button>
+          <button
+            className="tb-btn close"
+            title={t("关闭")}
+            onClick={() => getCurrentWindow().close().catch(console.error)}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+              <path
+                d="M1.8 1.8l6.4 6.4M8.2 1.8L1.8 8.2"
+                stroke="currentColor"
+                strokeWidth="1.2"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+      </header>
       <div className="tabbar-wrap" ref={wrapRef}>
         <div className="tabbar">
           {sessions.map((s) => (

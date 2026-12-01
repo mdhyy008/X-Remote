@@ -320,6 +320,8 @@ async fn open_tab(
             .title(title)
             .inner_size(1280.0, 800.0)
             .center()
+            .decorations(false)
+            .shadow(true)
             .initialization_script(script)
             .browser_accelerator_keys(false)
             .visible(true)

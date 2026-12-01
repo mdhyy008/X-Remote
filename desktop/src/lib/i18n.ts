@@ -199,6 +199,8 @@ const EN: Record<string, string> = {
   双重认证: "Two-factor",
   请将验证码告知控制方: "Give this code to the operator",
   关闭: "Close",
+  最小化: "Minimize",
+  最大化: "Maximize",
   确认关闭远控窗口: "Close remote window?",
   关闭后当前会话将断开: "Sessions will disconnect",
 };
