@@ -424,6 +424,15 @@ select {
   color: #b25f00;
   background: #fff3e0;
 }
+.status.wait {
+  color: #2563eb;
+  background: #e8f0fe;
+}
+.side-foot .status {
+  display: block;
+  width: fit-content;
+  margin-top: 6px;
+}
 
 .card {
   background: var(--card);
@@ -1898,6 +1907,21 @@ select:disabled {
 .switch-row.disabled {
   opacity: 0.45;
   cursor: default;
+}
+.switch-row.has-desc {
+  height: auto;
+  padding: 6px 0;
+}
+.switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.switch-desc {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.35;
 }
 
 .switch {

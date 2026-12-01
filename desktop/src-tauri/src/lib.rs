@@ -1145,10 +1145,70 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+fn tray_connection_text(app: &tauri::AppHandle) -> String {
+    let Some(state) = app.try_state::<AppState>() else {
+        return String::new();
+    };
+    let s = state.settings.read().unwrap().clone();
+    let port = state.running_port.load(Ordering::Relaxed);
+    let ips = settings::local_ipv4();
+    let mut lines: Vec<String> = Vec::new();
+    if ips.is_empty() {
+        lines.push("IP：未获取到".to_string());
+    } else {
+        for ip in ips {
+            lines.push(format!("IP：{ip}"));
+        }
+    }
+    lines.push(format!("端口：{port}"));
+    match s.auth_mode.as_str() {
+        "otp" if !s.otp.is_empty() => lines.push(format!("一次性密码：{}", s.otp)),
+        "fixed" if !s.password.is_empty() => lines.push(format!("密码：{}", s.password)),
+        "confirm" => lines.push("连接时需被控端确认".to_string()),
+        _ => {}
+    }
+    if s.two_factor {
+        lines.push("需二次验证".to_string());
+    }
+    lines.join("\n")
+}
+
+fn tray_message(text: &str, caption: &str) {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let t = wide(text);
+    let c = wide(caption);
+    unsafe {
+        winapi::MessageBoxW(0, t.as_ptr(), c.as_ptr(), 0x40);
+    }
+}
+
+fn tray_web_url(app: &tauri::AppHandle) -> String {
+    let Some(state) = app.try_state::<AppState>() else {
+        return String::new();
+    };
+    let s = state.settings.read().unwrap().clone();
+    let running = state.host_running.load(Ordering::Relaxed);
+    let port = state.running_port.load(Ordering::Relaxed);
+    if !s.allow_web || !running || s.web_token.is_empty() {
+        return String::new();
+    }
+    match settings::local_ipv4().into_iter().next() {
+        Some(ip) => format!("http://{ip}:{port}/?k={}", s.web_token),
+        None => String::new(),
+    }
+}
+
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
+    let copy_conn = MenuItem::with_id(app, "copy_conn", "复制连接信息", true, None::<&str>)?;
+    let copy_relay = MenuItem::with_id(app, "copy_relay", "复制设备编码", true, None::<&str>)?;
+    let copy_web = MenuItem::with_id(app, "copy_web", "复制网页控制地址", true, None::<&str>)?;
+    let manual = MenuItem::with_id(app, "manual", "打开说明书", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &copy_conn, &copy_relay, &copy_web, &manual, &quit],
+    )?;
     let icon = app.default_window_icon().cloned();
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -1159,6 +1219,32 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
+            }
+            "copy_conn" => {
+                let text = tray_connection_text(app);
+                if !text.is_empty() {
+                    crate::clipboard::set_text(&text);
+                }
+            }
+            "copy_relay" => {
+                let id = app
+                    .try_state::<AppState>()
+                    .map(|st| st.settings.read().unwrap().relay_id.clone())
+                    .unwrap_or_default();
+                if relay::state() != relay::STATE_ONLINE || id.is_empty() {
+                    tray_message("没有连接中继服务器", "X远控");
+                } else {
+                    crate::clipboard::set_text(&id);
+                }
+            }
+            "copy_web" => {
+                let url = tray_web_url(app);
+                if !url.is_empty() {
+                    crate::clipboard::set_text(&url);
+                }
+            }
+            "manual" => {
+                let _ = open_manual();
             }
             "quit" => app.exit(0),
             _ => {}
@@ -1220,6 +1306,7 @@ pub fn run() {
     let running_port = Arc::new(AtomicU16::new(loaded.port));
     let running_ipv6 = Arc::new(AtomicBool::new(loaded.ipv6));
     let ipv6 = loaded.ipv6;
+    let autostart_launch = std::env::args().skip(1).any(|a| a == "--autostart");
 
     let s_setup = settings_arc.clone();
     let d_setup = discovery_state.clone();
@@ -1302,6 +1389,9 @@ pub fn run() {
 
             if let Some(win) = app.get_webview_window("main") {
                 center_on_primary(&win);
+                if !autostart_launch {
+                    let _ = win.show();
+                }
                 let w = win.clone();
                 win.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {

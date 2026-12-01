@@ -259,6 +259,7 @@ extern "system" {
     pub fn GetClipboardData(format: u32) -> HANDLE;
     pub fn SetClipboardData(format: u32, data: HANDLE) -> HANDLE;
     pub fn GetClipboardSequenceNumber() -> u32;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, utype: u32) -> i32;
 }
 
 #[link(name = "kernel32")]

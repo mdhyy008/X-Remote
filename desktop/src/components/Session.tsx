@@ -173,6 +173,9 @@ interface SessionProps {
 
 type Status = "connecting" | "password" | "waiting" | "verify" | "connected" | "error" | "closed" | "paused";
 
+// 无操作（未动鼠标/键盘/滚轮）超过该时长自动暂停
+const IDLE_PAUSE_MS = 60_000;
+
 const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   { target, active, blocked, onClose, onStatus, onStats },
   ref
@@ -256,6 +259,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const disposedRef = useRef(false);
   const autoPauseRef = useRef(false);
   autoPauseRef.current = autoPause;
+  // 最近一次本机操作时间，用于无操作超时自动暂停
+  const lastActivityRef = useRef(Date.now());
   // 供 onClose 判断当前状态，避免在 setStatus 更新函数里做副作用
   const statusRef = useRef<Status>(target.askPassword ? "password" : "connecting");
   statusRef.current = status;
@@ -802,27 +807,62 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target.id, target.url, target.password, target.name]);
 
-  // 自动暂停不活跃会话
+  // 自动暂停不活跃会话：窗口切到后台立即暂停；无操作满 60 秒同样暂停
   useEffect(() => {
     if (!autoPause) return;
+    lastActivityRef.current = Date.now();
+    function pause() {
+      if (clientRef.current) {
+        clientRef.current.close();
+        clientRef.current = null;
+        setStatus("paused");
+      }
+    }
     function onVis() {
       if (document.visibilityState === "hidden") {
-        if (clientRef.current) {
-          clientRef.current.close();
-          clientRef.current = null;
-          setStatus("paused");
-        }
+        pause();
       } else if (!clientRef.current) {
+        lastActivityRef.current = Date.now();
         connectRef.current();
       }
     }
+    function bump() {
+      lastActivityRef.current = Date.now();
+    }
+    const timer = window.setInterval(() => {
+      if (
+        document.visibilityState === "visible" &&
+        clientRef.current &&
+        Date.now() - lastActivityRef.current >= IDLE_PAUSE_MS
+      ) {
+        pause();
+      }
+    }, 5000);
     document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
+    window.addEventListener("mousemove", bump, { passive: true });
+    window.addEventListener("mousedown", bump, { passive: true });
+    window.addEventListener("wheel", bump, { passive: true });
+    window.addEventListener("keydown", bump);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("mousemove", bump);
+      window.removeEventListener("mousedown", bump);
+      window.removeEventListener("wheel", bump);
+      window.removeEventListener("keydown", bump);
+      window.clearInterval(timer);
+    };
   }, [autoPause]);
 
-  // 本机复制的内容同步到被控端
+  // 本机剪贴板文本与远端双向同步：控制窗口内复制即时发送，
+  // 外部程序复制的文字由轮询补上；写入本机剪贴板走 Rust，不受焦点影响。
   useEffect(() => {
     if (!active) return;
+    function push(text: string) {
+      text = text.slice(0, 1_000_000);
+      if (!text || text === clipRef.current) return;
+      clipRef.current = text;
+      clientRef.current?.clipboard(text);
+    }
     function onCopy(e: ClipboardEvent) {
       let text = e.clipboardData?.getData("text/plain") || document.getSelection()?.toString() || "";
       if (!text) {
@@ -833,14 +873,29 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
           if (t > s) text = el.value.slice(s, t);
         }
       }
-      text = text.slice(0, 1_000_000);
-      if (text) {
-        clipRef.current = text;
-        clientRef.current?.clipboard(text);
-      }
+      push(text);
     }
     document.addEventListener("copy", onCopy);
-    return () => document.removeEventListener("copy", onCopy);
+    // 首次读取只记录当前剪贴板，不主动同步旧内容；之后检测到变化才发往远端
+    let last: string | null = null;
+    const timer = window.setInterval(() => {
+      if (!clientRef.current) return;
+      invoke<string>("read_clipboard_text")
+        .then((text) => {
+          if (last === null) {
+            last = text;
+            return;
+          }
+          if (text === last) return;
+          last = text;
+          push(text);
+        })
+        .catch(() => {});
+    }, 700);
+    return () => {
+      document.removeEventListener("copy", onCopy);
+      window.clearInterval(timer);
+    };
   }, [active]);
 
   // 鼠标
@@ -1014,20 +1069,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   }
 
   function writeClipboard(text: string) {
-    navigator.clipboard?.writeText(text).catch(() => {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.left = "0";
-      ta.style.top = "0";
-      ta.style.width = "2px";
-      ta.style.height = "2px";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    });
+    // 走 Rust 直接写系统剪贴板，不依赖 webview 是否获得焦点
+    invoke("write_clipboard_text", { text }).catch(console.error);
   }
 
   // 在被控端按一次 Ctrl+V（剪贴板已在被控端设好文件列表）
@@ -1161,8 +1204,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
         base += u.size;
       }
       if (showProgress) setPasteProgress({ pct: 100, name: "" });
+      // 暂存文件已就位，交给被控端设好剪贴板后自行模拟 Ctrl+V 完成粘贴
       c.pasteSetClipboard(staged);
-      window.setTimeout(pressCtrlV, 120);
     } catch (e) {
       setNotice("粘贴失败");
       console.error(e);

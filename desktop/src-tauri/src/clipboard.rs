@@ -81,10 +81,10 @@ struct DropFiles {
     f_wide: BOOL,
 }
 
-/// 把一组本地文件放进剪贴板（CF_HDROP），供资源管理器/桌面粘贴。
-pub fn set_files(paths: &[String]) {
+/// 把一组本地文件放进剪贴板（CF_HDROP），供资源管理器/桌面粘贴。成功返回 true。
+pub fn set_files(paths: &[String]) -> bool {
     if paths.is_empty() {
-        return;
+        return false;
     }
     let mut wide: Vec<u16> = Vec::new();
     for p in paths {
@@ -95,10 +95,20 @@ pub fn set_files(paths: &[String]) {
     let header = std::mem::size_of::<DropFiles>();
     let bytes = header + wide.len() * 2;
     unsafe {
-        if OpenClipboard(0) == 0 {
-            return;
+        // 剪贴板常被别的进程短暂占用，重试几次再放弃
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(0) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !opened {
+            return false;
         }
         EmptyClipboard();
+        let mut ok = false;
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if h != 0 {
             let p = GlobalLock(h) as *mut u8;
@@ -119,12 +129,15 @@ pub fn set_files(paths: &[String]) {
                 GlobalUnlock(h);
                 if SetClipboardData(CF_HDROP, h) == 0 {
                     GlobalFree(h);
+                } else {
+                    ok = true;
                 }
             } else {
                 GlobalFree(h);
             }
         }
         CloseClipboard();
+        ok
     }
 }
 

@@ -68,10 +68,14 @@ export default function Main() {
     const unHost = listen("host-state-changed", () => {
       invoke<LocalInfo>("get_local_info").then(setLocal).catch(console.error);
     });
+    const unRelay = listen("relay-state-changed", () => {
+      invoke<LocalInfo>("get_local_info").then(setLocal).catch(console.error);
+    });
     return () => {
       unCode.then((f) => f());
       unConnected.then((f) => f());
       unHost.then((f) => f());
+      unRelay.then((f) => f());
     };
   }, []);
 
@@ -151,6 +155,11 @@ export default function Main() {
         </nav>
         <div className="side-foot">
           <SysMeter />
+          {local?.relayState && local.relayState !== "off" && (
+            <span className={"status " + (local.relayState === "online" ? "on" : "wait")}>
+              {local.relayState === "online" ? t("中继已连接") : t("中继连接中")}
+            </span>
+          )}
           <span className={"status " + (local?.hostRunning ? "on" : "off")}>
             {local?.controlling
               ? t("正在被控制")

@@ -55,18 +55,31 @@ function Row({
 
 function Toggle({
   label,
+  desc,
   checked,
   onChange,
   disabled,
 }: {
   label: string;
+  desc?: string;
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
 }) {
   return (
-    <label className={"switch-row" + (disabled ? " disabled" : "")}>
-      <span>{label}</span>
+    <label
+      className={
+        "switch-row" + (disabled ? " disabled" : "") + (desc ? " has-desc" : "")
+      }
+    >
+      {desc ? (
+        <span className="switch-text">
+          <span>{label}</span>
+          <span className="switch-desc">{desc}</span>
+        </span>
+      ) : (
+        <span>{label}</span>
+      )}
       <span className={"switch" + (checked ? " on" : "")}>
         <input
           type="checkbox"
@@ -336,6 +349,7 @@ export default function SettingsPage() {
               </Field>
               <Toggle
                 label={t("拒绝局域网扫描")}
+                desc={t("不广播本机，局域网内其他电脑扫描不到")}
                 checked={draft.blockDiscovery}
                 onChange={(v) => update("blockDiscovery", v)}
               />
@@ -373,13 +387,9 @@ export default function SettingsPage() {
             <div className="form">
               <Toggle
                 label={t("被控时移除桌面壁纸")}
+                desc={t("被控期间临时隐藏壁纸，减少画面传输")}
                 checked={draft.removeWallpaper}
                 onChange={(v) => update("removeWallpaper", v)}
-              />
-              <Toggle
-                label={t("启用纹理渲染")}
-                checked={draft.textureRender}
-                onChange={(v) => update("textureRender", v)}
               />
             </div>
           </section>
@@ -449,10 +459,23 @@ export default function SettingsPage() {
           </section>
 
           <section className="card">
+            <h2>{t("渲染")}</h2>
+            <div className="toggles">
+              <Toggle
+                label={t("启用纹理渲染")}
+                desc={t("用显卡渲染画面，延迟更低，个别显卡可能花屏")}
+                checked={draft.textureRender}
+                onChange={(v) => update("textureRender", v)}
+              />
+            </div>
+          </section>
+
+          <section className="card">
             <h2>{t("行为")}</h2>
             <div className="toggles">
               <Toggle
                 label={t("自动暂停不活跃会话")}
+                desc={t("控制窗口切到后台或 60 秒无操作时自动暂停画面")}
                 checked={draft.autoPause}
                 onChange={(v) => update("autoPause", v)}
               />

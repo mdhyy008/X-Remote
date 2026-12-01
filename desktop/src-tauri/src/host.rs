@@ -597,12 +597,29 @@ where
                             }
                         }
                         ClientMsg::PasteSetClipboard { paths } => {
-                            let allow = settings
+                            let (allow, allow_input) = settings
                                 .read()
-                                .map(|s| s.allow_file_paste)
-                                .unwrap_or(false);
+                                .map(|s| (s.allow_file_paste, s.allow_input))
+                                .unwrap_or((false, true));
                             if allow {
-                                crate::clipboard::set_files(&paths);
+                                if crate::clipboard::set_files(&paths) {
+                                    // 剪贴板设好后再模拟一次 Ctrl+V，让资源管理器把文件落到当前目录
+                                    if allow_input {
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(Duration::from_millis(150)).await;
+                                            input::key(0x1d, false, true);
+                                            input::key(0x2f, false, true);
+                                            tokio::time::sleep(Duration::from_millis(30)).await;
+                                            input::key(0x2f, false, false);
+                                            input::key(0x1d, false, false);
+                                        });
+                                    }
+                                } else {
+                                    let _ = out_tx.send(OutMsg::Text(
+                                        json!({ "t": "notice", "message": "粘贴失败：无法写入剪贴板" })
+                                            .to_string(),
+                                    ));
+                                }
                             }
                         }
                         ClientMsg::FsUploadStart { id, path } => {

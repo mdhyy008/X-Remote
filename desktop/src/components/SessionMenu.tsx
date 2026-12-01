@@ -102,33 +102,13 @@ export default function SessionMenu({
       if (ref.current && ref.current.contains(e.target as Node)) return;
       close();
     }
-    // 菜单打开后，鼠标一旦移到菜单（含按钮与子菜单）之外就自动收起
-    function onMove(e: MouseEvent) {
-      if (!ref.current) return;
-      if (ref.current.contains(e.target as Node)) return;
-      const m = ref.current.querySelector(".ctx-menu") as HTMLElement | null;
-      if (m) {
-        const r = m.getBoundingClientRect();
-        const pad = 12;
-        if (
-          e.clientX >= r.left - pad &&
-          e.clientX <= r.right + pad &&
-          e.clientY >= r.top - pad &&
-          e.clientY <= r.bottom + pad
-        )
-          return;
-      }
-      close();
-    }
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") close();
     }
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("mousemove", onMove);
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("mousemove", onMove);
       window.removeEventListener("keydown", onKey);
     };
   }, [open]);

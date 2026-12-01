@@ -18,7 +18,7 @@ pub fn set(enabled: bool) {
                 "/t",
                 "REG_SZ",
                 "/d",
-                &format!("\"{}\"", path),
+                &format!("\"{}\" --autostart", path),
                 "/f",
             ])
             .output();

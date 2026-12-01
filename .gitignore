@@ -5,6 +5,8 @@ desktop/release/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 release/
+relay/xrelay.exe
+relay/xrelay_linux_amd64
 
 # 运行时数据（含密码、设备记录，禁止入库）
 **/data/
