@@ -151,7 +151,7 @@ select {
 }
 
 .tb-btn {
-  width: 46px;
+  width: 56px;
   height: 100%;
   border: none;
   background: transparent;
@@ -823,10 +823,6 @@ select:disabled {
   display: flex;
   flex-direction: column;
   background: #0f1115;
-}
-
-.control .tb-btn {
-  width: 56px;
 }
 
 .tabbar-wrap {

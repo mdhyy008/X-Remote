@@ -106,7 +106,7 @@ export default function Main() {
             title={t("最小化")}
             onClick={() => getCurrentWindow().minimize().catch(console.error)}
           >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+            <svg width="14" height="14" viewBox="0 0 10 10" fill="none">
               <path d="M1.5 5h7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
             </svg>
           </button>
@@ -115,7 +115,7 @@ export default function Main() {
             title={t("关闭")}
             onClick={() => getCurrentWindow().close().catch(console.error)}
           >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+            <svg width="14" height="14" viewBox="0 0 10 10" fill="none">
               <path
                 d="M1.8 1.8l6.4 6.4M8.2 1.8L1.8 8.2"
                 stroke="currentColor"
