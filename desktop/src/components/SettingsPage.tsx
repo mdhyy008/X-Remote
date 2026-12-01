@@ -446,7 +446,7 @@ export default function SettingsPage() {
         <div className="rows">
           <Row label={t("开发者")} value="明灯花月夜" />
           <Row label={t("官网")} value="mdhyy.cn" />
-          <Row label={t("开源地址")} value="" />
+          <Row label={t("开源地址")} value="github.com/mdhyy008/X-Remote" />
           <Row
             label={t("开发初衷")}
             multiline
