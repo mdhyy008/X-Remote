@@ -1,0 +1,938 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { MonitorInfo, Target, Welcome } from "../lib/types";
+import { RemoteClient } from "../lib/ws";
+import { GlRenderer, type Tile } from "../lib/glrender";
+import { codeToKey } from "../lib/keymap";
+import { useApp } from "../lib/app-context";
+import SessionMenu, { type MenuState } from "./SessionMenu";
+
+async function inflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const DS = (window as any).DecompressionStream;
+  const stream = new Blob([data]).stream().pipeThrough(new DS("deflate"));
+  const buf = await new Response(stream).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+function clamp01(v: number) {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+const SCAN_CTRL = 0x1d;
+const SCAN_V = 0x2f;
+const PASTE_CHUNK = 384 * 1024;
+
+function joinPath(dir: string, name: string) {
+  return /[\\/]$/.test(dir) ? dir + name : dir + "\\" + name;
+}
+
+export interface SessionHandle {
+  setPreset: (p: string) => void;
+  selectMonitor: (id: number) => void;
+  toggleFullscreen: () => void;
+  toggleClickOnly: () => void;
+  openTerminal: () => void;
+  openFiles: () => void;
+  askReboot: () => void;
+}
+
+export interface SessionStats {
+  width: number;
+  height: number;
+  fps: number;
+  kbps: number;
+}
+
+interface SessionProps {
+  target: Target;
+  active: boolean;
+  // 有确认弹窗覆盖时，停止向被控端转发鼠标键盘
+  blocked?: boolean;
+  onClose: () => void;
+  onStatus?: (s: MenuState) => void;
+  onStats?: (s: SessionStats) => void;
+}
+
+type Status = "connecting" | "password" | "waiting" | "verify" | "connected" | "error" | "closed" | "paused";
+
+const Session = forwardRef<SessionHandle, SessionProps>(function Session(
+  { target, active, blocked, onClose, onStatus, onStats },
+  ref
+) {
+  const { settings, t } = useApp();
+  const textureRender = !!settings?.textureRender;
+  const autoPause = !!settings?.autoPause;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const [status, setStatus] = useState<Status>(
+    target.askPassword ? "password" : "connecting"
+  );
+  const [errMsg, setErrMsg] = useState("");
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [selected, setSelected] = useState(-1);
+  const [preset, setPreset] = useState("hd");
+  const [isFs, setIsFs] = useState(false);
+  // 隐藏鼠标轨迹（默认开启）：没按住左右键时不转发鼠标轨迹；按住拖动时照常转发
+  const [clickOnly, setClickOnly] = useState(true);
+  const clickOnlyRef = useRef(false);
+  clickOnlyRef.current = clickOnly;
+  const [code, setCode] = useState("");
+  const [pwInput, setPwInput] = useState("");
+  const [rebootAsk, setRebootAsk] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // 粘贴文件进度（null 表示不在粘贴）
+  const [pasteProgress, setPasteProgress] = useState<{ pct: number; name: string } | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const clientRef = useRef<RemoteClient | null>(null);
+  const glRef = useRef<GlRenderer | null>(null);
+  const welcomeRef = useRef<Welcome | null>(null);
+  const selectedRef = useRef(-1);
+  const pressedRef = useRef<Set<number>>(new Set());
+  const downRef = useRef(false);
+  const lastMoveRef = useRef(0);
+  const chainRef = useRef<Promise<void>>(Promise.resolve());
+  const connectRef = useRef<() => void>(() => {});
+  const passwordRef = useRef(target.password);
+  const clipRef = useRef("");
+  // 全屏下的右上角菜单展开时同样暂停输入
+  const [fsMenuOpen, setFsMenuOpen] = useState(false);
+  // 进入控制界面先输密码的会话，提交过一次后就不再拦截自动连接
+  const gateDoneRef = useRef(!target.askPassword);
+  const blockedRef = useRef(false);
+  blockedRef.current = !!blocked || fsMenuOpen;
+
+  // 文件粘贴：暂存目录应答、上传完成等待、防重入
+  const pasteBusyRef = useRef(false);
+  const pasteSuppressVRef = useRef(false);
+  const pasteSeqRef = useRef(1);
+  const pasteDirResolveRef = useRef<
+    ((r: { ok: boolean; path: string; message: string }) => void) | null
+  >(null);
+  const pasteDoneRef = useRef<Map<number, (ok: boolean, message: string) => void>>(new Map());
+
+  // 弹窗/菜单盖上来时把手上的按键放掉，避免被控端卡住
+  useEffect(() => {
+    if (!blockedRef.current) return;
+    const c = clientRef.current;
+    if (c) pressedRef.current.forEach((scan) => c.key(scan, false, false));
+    pressedRef.current.clear();
+    downRef.current = false;
+  }, [blocked, fsMenuOpen]);
+
+  useEffect(() => {
+    passwordRef.current = target.password;
+  }, [target.id, target.password]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
+
+  const onStatsRef = useRef(onStats);
+  onStatsRef.current = onStats;
+
+  const statsAcc = useRef({ frames: 0, bytes: 0, w: 0, h: 0, t0: performance.now() });
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const a = statsAcc.current;
+      const now = performance.now();
+      const dt = Math.max((now - a.t0) / 1000, 0.001);
+      onStatsRef.current?.({
+        width: a.w,
+        height: a.h,
+        fps: Math.round(a.frames / dt),
+        kbps: Math.round((a.bytes * 8) / dt / 1000),
+      });
+      a.frames = 0;
+      a.bytes = 0;
+      a.t0 = now;
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    onStatusRef.current?.({ preset, monitors, selected, isFs, clickOnly });
+  }, [preset, monitors, selected, isFs, clickOnly]);
+
+  useEffect(() => {
+    glRef.current = null;
+  }, [textureRender]);
+
+  function currentMonitor(): MonitorInfo | null {
+    const w = welcomeRef.current;
+    if (!w || w.monitors.length === 0) return null;
+    return (
+      w.monitors.find((m) => m.id === selectedRef.current) ??
+      w.monitors.find((m) => m.primary) ??
+      w.monitors[0]
+    );
+  }
+
+  function toRemote(e: { clientX: number; clientY: number }, clamp: boolean) {
+    const c = canvasRef.current;
+    const mon = currentMonitor();
+    if (!c || !mon) return null;
+    const r = c.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return null;
+    let fx = (e.clientX - r.left) / r.width;
+    let fy = (e.clientY - r.top) / r.height;
+    if (!clamp && (fx < 0 || fx > 1 || fy < 0 || fy > 1)) return null;
+    fx = clamp01(fx);
+    fy = clamp01(fy);
+    return {
+      x: Math.round(mon.x + fx * mon.w),
+      y: Math.round(mon.y + fy * mon.h),
+    };
+  }
+
+  function ensureGl(canvas: HTMLCanvasElement): GlRenderer | null {
+    if (glRef.current) return glRef.current;
+    try {
+      glRef.current = new GlRenderer(canvas);
+    } catch {
+      glRef.current = null;
+    }
+    return glRef.current;
+  }
+
+  async function handleFrame(buf: ArrayBuffer) {
+    if (buf.byteLength < 10) return;
+    const dv = new DataView(buf);
+    const kind = dv.getUint8(0);
+    const flags = dv.getUint8(1);
+    const w = dv.getUint16(2, true);
+    const h = dv.getUint16(4, true);
+    const len = dv.getUint32(6, true);
+    const payload = new Uint8Array(buf, 10, Math.min(len, buf.byteLength - 10));
+    const canvas = canvasRef.current;
+    if (!canvas || w === 0 || h === 0) return;
+    statsAcc.current.w = w;
+    statsAcc.current.h = h;
+    const useGl = !!settingsRef.current?.textureRender;
+
+    if (kind === 1) {
+      const bmp = await createImageBitmap(new Blob([payload], { type: "image/jpeg" }));
+      if (useGl) {
+        ensureGl(canvas)?.drawFull(bmp, w, h);
+      } else {
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (ctx) {
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          ctx.drawImage(bmp, 0, 0, w, h);
+        }
+      }
+      bmp.close?.();
+      return;
+    }
+
+    let data = payload;
+    if ((flags & 1) !== 0) data = await inflate(payload);
+    const tiles: Tile[] = [];
+    let off = 2;
+    const dirty = data[0] | (data[1] << 8);
+    for (let i = 0; i < dirty; i++) {
+      if (off + 6 > data.length) break;
+      const x = data[off] | (data[off + 1] << 8);
+      const y = data[off + 2] | (data[off + 3] << 8);
+      const tw = data[off + 4];
+      const th = data[off + 5];
+      off += 6;
+      const bytes = tw * th * 4;
+      if (tw === 0 || th === 0 || off + bytes > data.length) break;
+      tiles.push({ x, y, w: tw, h: th, data: data.subarray(off, off + bytes) });
+      off += bytes;
+    }
+
+    if (useGl) {
+      ensureGl(canvas)?.drawTiles(tiles, w, h);
+      return;
+    }
+
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    for (const tile of tiles) {
+      const img = new ImageData(
+        new Uint8ClampedArray(tile.data.buffer, tile.data.byteOffset, tile.data.byteLength),
+        tile.w,
+        tile.h
+      );
+      ctx.putImageData(img, tile.x, tile.y);
+    }
+  }
+
+  // 建立连接
+  useEffect(() => {
+    function connect() {
+      clientRef.current?.close();
+      setStatus("connecting");
+      setErrMsg("");
+      setCode("");
+      const client = new RemoteClient(target.url, passwordRef.current, target.name ?? "", {
+        onWelcome: (w) => {
+          welcomeRef.current = w;
+          // 连上之后标签名改用被控设备名
+          if (w.name) {
+            invoke("rename_session", { id: target.id, name: w.name }).catch(console.error);
+          }
+          // 记录连接过的设备，供主界面卡片展示
+          invoke("remember_device", {
+            url: target.url,
+            name: w.name || target.label,
+            password: passwordRef.current,
+            platform: w.os,
+          }).catch(console.error);
+          setMonitors(w.monitors);
+          const prim = w.monitors.find((m) => m.primary) ?? w.monitors[0];
+          if (prim) {
+            selectedRef.current = prim.id;
+            setSelected(prim.id);
+          }
+          setPreset("hd");
+          client.setPreset("hd");
+          setStatus("connected");
+        },
+        onWaiting: () => setStatus("waiting"),
+        onNeedCode: () => setStatus("verify"),
+        onError: (message) => {
+          setErrMsg(message);
+          setStatus("error");
+        },
+        onClose: () => {
+          setStatus((s) => (s === "error" || s === "verify" ? s : "closed"));
+        },
+        onFrame: (buf) => {
+          statsAcc.current.frames += 1;
+          statsAcc.current.bytes += buf.byteLength;
+          chainRef.current = chainRef.current.then(() => handleFrame(buf)).catch(() => {});
+        },
+        onClipboard: (text) => {
+          if (!text || text === clipRef.current) return;
+          clipRef.current = text;
+          writeClipboard(text);
+        },
+        onReboot: (ok) => setNotice(ok ? "重启指令已发送" : "重启失败"),
+        onNotice: (message) => setNotice(message),
+        onPasteDir: (_id, ok, path, message) => {
+          const resolve = pasteDirResolveRef.current;
+          if (!resolve) return;
+          pasteDirResolveRef.current = null;
+          resolve({ ok, path, message });
+        },
+        onFsResult: (id, msg) => {
+          if (msg.kind !== "uploadStart" || msg.ok !== false) return;
+          const done = pasteDoneRef.current.get(id);
+          if (!done) return;
+          pasteDoneRef.current.delete(id);
+          done(false, typeof msg.message === "string" ? msg.message : "上传失败");
+        },
+        onFsUploadDone: (id, ok, message) => {
+          const done = pasteDoneRef.current.get(id);
+          if (!done) return;
+          pasteDoneRef.current.delete(id);
+          done(ok, message);
+        },
+      });
+      clientRef.current = client;
+      client.connect();
+    }
+    connectRef.current = connect;
+    // 由主界面连接进来的会话先在控制界面里输密码，再发起连接
+    if (gateDoneRef.current) connect();
+    return () => {
+      clientRef.current?.close();
+      clientRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target.id, target.url, target.password, target.name]);
+
+  // 自动暂停不活跃会话
+  useEffect(() => {
+    if (!autoPause) return;
+    function onVis() {
+      if (document.visibilityState === "hidden") {
+        if (clientRef.current) {
+          clientRef.current.close();
+          clientRef.current = null;
+          setStatus("paused");
+        }
+      } else if (!clientRef.current) {
+        connectRef.current();
+      }
+    }
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [autoPause]);
+
+  // 本机复制的内容同步到被控端
+  useEffect(() => {
+    if (!active) return;
+    function onCopy(e: ClipboardEvent) {
+      let text = e.clipboardData?.getData("text/plain") || document.getSelection()?.toString() || "";
+      if (!text) {
+        const el = document.activeElement;
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+          const s = el.selectionStart ?? 0;
+          const t = el.selectionEnd ?? 0;
+          if (t > s) text = el.value.slice(s, t);
+        }
+      }
+      text = text.slice(0, 1_000_000);
+      if (text) {
+        clipRef.current = text;
+        clientRef.current?.clipboard(text);
+      }
+    }
+    document.addEventListener("copy", onCopy);
+    return () => document.removeEventListener("copy", onCopy);
+  }, [active]);
+
+  // 鼠标
+  useEffect(() => {
+    if (!active) return;
+    function onMove(e: MouseEvent) {
+      if (blockedRef.current) return;
+      // 没按住按键时，鼠标停在菜单、工具条等界面元素上不转发轨迹，
+      // 否则远端光标会被带跑，导致菜单项点不中
+      if (!downRef.current && e.target !== canvasRef.current) return;
+      if (clickOnlyRef.current && !downRef.current) return;
+      const now = performance.now();
+      if (now - lastMoveRef.current < 10) return;
+      lastMoveRef.current = now;
+      const r = toRemote(e, false);
+      if (r) clientRef.current?.move(r.x, r.y);
+      else if (downRef.current) {
+        const c = toRemote(e, true);
+        if (c) clientRef.current?.move(c.x, c.y);
+      }
+    }
+    function onUp(e: MouseEvent) {
+      if (blockedRef.current) return;
+      if (!downRef.current) return;
+      downRef.current = false;
+      const r = toRemote(e, true);
+      if (r) clientRef.current?.up(r.x, r.y, e.button === 3 ? 3 : e.button === 4 ? 4 : e.button);
+    }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+
+  // 键盘
+  useEffect(() => {
+    if (!active) return;
+    function releaseAll() {
+      const c = clientRef.current;
+      if (!c) return;
+      pressedRef.current.forEach((scan) => c.key(scan, false, false));
+      pressedRef.current.clear();
+      if (downRef.current) {
+        downRef.current = false;
+      }
+    }
+    function onDown(e: KeyboardEvent) {
+      if (blockedRef.current) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+      // Ctrl/⌘+V：本机剪贴板有文件就传到被控端再按键，否则照常转发
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.code === "KeyV"
+      ) {
+        e.preventDefault();
+        pasteSuppressVRef.current = true;
+        if (!e.repeat) void pasteFromClipboard();
+        return;
+      }
+      const k = codeToKey(e.code);
+      if (!k) return;
+      e.preventDefault();
+      if (e.repeat || pressedRef.current.has(k.scan)) return;
+      pressedRef.current.add(k.scan);
+      clientRef.current?.key(k.scan, k.extended, true);
+    }
+    function onUp(e: KeyboardEvent) {
+      if (pasteSuppressVRef.current && e.code === "KeyV") {
+        pasteSuppressVRef.current = false;
+        e.preventDefault();
+        return;
+      }
+      if (blockedRef.current) return;
+      const k = codeToKey(e.code);
+      if (!k) return;
+      e.preventDefault();
+      if (pressedRef.current.delete(k.scan)) {
+        clientRef.current?.key(k.scan, k.extended, false);
+      }
+    }
+    function onBlur() {
+      releaseAll();
+    }
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+      releaseAll();
+    };
+  }, [active]);
+
+  // 全屏状态
+  useEffect(() => {
+    const handler = () => setIsFs(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", handler);
+    return () => document.removeEventListener("fullscreenchange", handler);
+  }, []);
+
+  function onCanvasMouseDown(e: React.MouseEvent) {
+    e.preventDefault();
+    if (blockedRef.current) return;
+    const r = toRemote(e, true);
+    if (!r) return;
+    downRef.current = true;
+    const btn = e.button === 3 ? 3 : e.button === 4 ? 4 : e.button;
+    clientRef.current?.down(r.x, r.y, btn);
+  }
+
+  function onCanvasWheel(e: React.WheelEvent) {
+    e.preventDefault();
+    if (blockedRef.current) return;
+    const r = toRemote(e, true);
+    if (!r) return;
+    const delta = -Math.round(e.deltaY);
+    if (delta !== 0) clientRef.current?.wheel(r.x, r.y, delta);
+  }
+
+  function chooseMonitor(id: number) {
+    selectedRef.current = id;
+    setSelected(id);
+    clientRef.current?.selectMonitor(id);
+  }
+
+  function choosePreset(p: string) {
+    setPreset(p);
+    clientRef.current?.setPreset(p);
+  }
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await stageRef.current?.requestFullscreen();
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  function writeClipboard(text: string) {
+    navigator.clipboard?.writeText(text).catch(() => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.left = "0";
+      ta.style.top = "0";
+      ta.style.width = "2px";
+      ta.style.height = "2px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    });
+  }
+
+  // 在被控端按一次 Ctrl+V（剪贴板已在被控端设好文件列表）
+  function pressCtrlV() {
+    const c = clientRef.current;
+    if (!c) return;
+    const hadCtrl = pressedRef.current.has(SCAN_CTRL);
+    if (!hadCtrl) c.key(SCAN_CTRL, false, true);
+    c.key(SCAN_V, false, true);
+    window.setTimeout(() => {
+      c.key(SCAN_V, false, false);
+      if (!hadCtrl) c.key(SCAN_CTRL, false, false);
+    }, 25);
+  }
+
+  async function uploadPasteFile(
+    c: RemoteClient,
+    local: string,
+    dest: string,
+    size: number,
+    onSent?: (sent: number) => void
+  ) {
+    const id = pasteSeqRef.current++;
+    const done = new Promise<{ ok: boolean; message: string }>((resolve) => {
+      pasteDoneRef.current.set(id, (ok, message) => resolve({ ok, message }));
+      window.setTimeout(() => {
+        if (pasteDoneRef.current.delete(id)) resolve({ ok: false, message: "上传超时" });
+      }, 120_000);
+    });
+    c.fsUploadStart(id, dest);
+    let sent = 0;
+    for (let off = 0; off < size; off += PASTE_CHUNK) {
+      const len = Math.min(PASTE_CHUNK, size - off);
+      const b64 = await invoke<string>("local_read_chunk", { path: local, offset: off, len });
+      c.fsUploadChunk(id, b64);
+      sent += len;
+      onSent?.(sent);
+    }
+    c.fsUploadEnd(id);
+    const r = await done;
+    if (!r.ok) throw new Error(r.message || "上传失败");
+  }
+
+  // 本机剪贴板里有文件/文件夹：上传到被控端暂存目录，设好被控端剪贴板再按 Ctrl+V，
+  // 让资源管理器把文件落到焦点所在的目录；没有文件就照常转发 Ctrl+V。
+  async function pasteFromClipboard() {
+    if (pasteBusyRef.current) return;
+    const c = clientRef.current;
+    if (!c) return;
+    let files: string[] = [];
+    try {
+      files = await invoke<string[]>("clipboard_files");
+    } catch {
+      files = [];
+    }
+    if (!files.length) {
+      pressCtrlV();
+      return;
+    }
+    pasteBusyRef.current = true;
+    try {
+      const id = pasteSeqRef.current++;
+      const res = await new Promise<{ ok: boolean; path: string; message: string } | null>(
+        (resolve) => {
+          pasteDirResolveRef.current = resolve;
+          c.pasteBegin(id);
+          window.setTimeout(() => {
+            if (pasteDirResolveRef.current === resolve) {
+              pasteDirResolveRef.current = null;
+              resolve(null);
+            }
+          }, 5000);
+        }
+      );
+      if (!res || !res.ok) {
+        setNotice(res?.message || "粘贴失败");
+        pressCtrlV();
+        return;
+      }
+      const dirs: string[] = [];
+      const uploads: Array<{ local: string; dest: string; size: number }> = [];
+      const staged: string[] = [];
+      for (const local of files) {
+        let meta: { name: string; size: number; isDir: boolean };
+        try {
+          meta = await invoke("local_file_meta", { path: local });
+        } catch {
+          continue;
+        }
+        const dest = joinPath(res.path, meta.name);
+        staged.push(dest);
+        if (meta.isDir) {
+          let tree: { dirs: string[]; files: Array<{ path: string; rel: string; size: number }> };
+          try {
+            tree = await invoke("local_collect_tree", { path: local });
+          } catch {
+            setNotice("读取文件夹失败");
+            continue;
+          }
+          for (const d of tree.dirs) dirs.push(d === "." ? dest : joinPath(dest, d));
+          for (const f of tree.files) {
+            uploads.push({ local: f.path, dest: joinPath(dest, f.rel), size: f.size });
+          }
+        } else {
+          uploads.push({ local, dest, size: meta.size });
+        }
+      }
+      if (!staged.length) {
+        setNotice("粘贴失败");
+        return;
+      }
+      if (dirs.length) c.pasteMkdir(dirs);
+      const total = uploads.reduce((a, u) => a + u.size, 0);
+      const showProgress = total > 0;
+      if (showProgress) {
+        const firstName = uploads[0].dest.split(/[\\/]/).pop() || "";
+        setPasteProgress({ pct: 0, name: firstName });
+      }
+      let base = 0;
+      for (const u of uploads) {
+        const name = u.dest.split(/[\\/]/).pop() || "";
+        if (showProgress) {
+          setPasteProgress({ pct: Math.round((base / total) * 100), name });
+        }
+        await uploadPasteFile(c, u.local, u.dest, u.size, (sent) => {
+          if (total > 0) {
+            const pct = Math.min(100, Math.round(((base + sent) / total) * 100));
+            setPasteProgress({ pct, name });
+          }
+        });
+        base += u.size;
+      }
+      if (showProgress) setPasteProgress({ pct: 100, name: "" });
+      c.pasteSetClipboard(staged);
+      window.setTimeout(pressCtrlV, 120);
+    } catch (e) {
+      setNotice("粘贴失败");
+      console.error(e);
+    } finally {
+      pasteBusyRef.current = false;
+      window.setTimeout(() => setPasteProgress(null), 450);
+    }
+  }
+
+  function openTermTab() {
+    invoke("open_terminal", {
+      url: target.url,
+      password: passwordRef.current,
+      label: target.label,
+      name: target.name,
+    }).catch(console.error);
+  }
+
+  function openFilesTab() {
+    invoke("open_files", {
+      url: target.url,
+      password: passwordRef.current,
+      label: target.label,
+      name: target.name,
+    }).catch(console.error);
+  }
+
+  function doReboot() {
+    setRebootAsk(false);
+    clientRef.current?.reboot();
+  }
+
+  function submitCode() {
+    if (!/^\d{6}$/.test(code)) return;
+    clientRef.current?.verify(code);
+  }
+
+  function submitGate() {
+    gateDoneRef.current = true;
+    passwordRef.current = pwInput;
+    setPwInput("");
+    setStatus("connecting");
+    connectRef.current();
+  }
+
+  function retryPassword() {
+    passwordRef.current = pwInput;
+    setPwInput("");
+    connectRef.current();
+  }
+
+  const passwordError = status === "error" && /密码|password/i.test(errMsg);
+
+  useImperativeHandle(ref, () => ({
+    setPreset: choosePreset,
+    selectMonitor: chooseMonitor,
+    toggleFullscreen: () => {
+      void toggleFullscreen();
+    },
+    toggleClickOnly: () => {
+      setClickOnly((v) => !v);
+    },
+    openTerminal: () => {
+      openTermTab();
+    },
+    openFiles: () => {
+      openFilesTab();
+    },
+    askReboot: () => {
+      setRebootAsk(true);
+    },
+  }));
+
+  return (
+    <div
+      className={"session" + (isFs ? " fs" : "")}
+      ref={stageRef}
+      style={{ display: active ? undefined : "none" }}
+    >
+      <div className="stage">
+        <canvas
+          key={textureRender ? "gl" : "2d"}
+          ref={canvasRef}
+          width={1280}
+          height={720}
+          onMouseDown={onCanvasMouseDown}
+          onWheel={onCanvasWheel}
+          onContextMenu={(e) => e.preventDefault()}
+        />
+        {status === "password" && (
+          <div className="overlay">
+            <div className="overlay-msg">{t("请输入被控端密码")}</div>
+            <div className="code-row">
+              <input
+                className="pw-input"
+                type="password"
+                autoFocus
+                value={pwInput}
+                placeholder={t("被控端密码，无密码可留空")}
+                onChange={(e) => setPwInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") submitGate();
+                }}
+              />
+              <button className="btn primary" onClick={submitGate}>
+                {t("连接")}
+              </button>
+              <button className="btn" onClick={onClose}>
+                {t("取消")}
+              </button>
+            </div>
+          </div>
+        )}
+        {status === "connecting" && <div className="overlay">{t("连接中")}</div>}
+        {status === "waiting" && (
+          <div className="overlay">
+            <div className="overlay-msg">{t("等待被控端确认")}</div>
+            <button className="btn" onClick={onClose}>
+              {t("返回")}
+            </button>
+          </div>
+        )}
+        {status === "verify" && (
+          <div className="overlay">
+            <div className="overlay-msg">{t("输入验证码")}</div>
+            <div className="code-row">
+              <input
+                className="code-input"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") submitCode();
+                }}
+              />
+              <button className="btn primary" onClick={submitCode}>
+                {t("确认")}
+              </button>
+            </div>
+          </div>
+        )}
+        {status === "paused" && (
+          <div className="overlay clickable" onClick={() => connectRef.current()}>
+            <div className="overlay-msg">{t("已暂停")}</div>
+            <div className="hint">{t("点击恢复")}</div>
+          </div>
+        )}
+        {status === "error" && (
+          <div className="overlay">
+            <div className="overlay-msg">{errMsg || t("连接失败")}</div>
+            {passwordError && (
+              <div className="code-row">
+                <input
+                  className="pw-input"
+                  type="text"
+                  autoFocus
+                  value={pwInput}
+                  placeholder={t("被控端密码，无密码可留空")}
+                  onChange={(e) => setPwInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") retryPassword();
+                  }}
+                />
+                <button className="btn primary" onClick={retryPassword}>
+                  {t("重新连接")}
+                </button>
+              </div>
+            )}
+            <button className="btn" onClick={onClose}>
+              {t("返回")}
+            </button>
+          </div>
+        )}
+        {status === "closed" && (
+          <div className="overlay">
+            <div className="overlay-msg">{t("连接已断开")}</div>
+            <button className="btn" onClick={onClose}>
+              {t("返回")}
+            </button>
+          </div>
+        )}
+
+        {pasteProgress && (
+          <div className="paste-progress">
+            <div className="pp-top">
+              <span className="pp-name">
+                {t("粘贴中")}
+                {pasteProgress.name ? " " + pasteProgress.name : ""}
+              </span>
+              <span className="pp-pct">{pasteProgress.pct}%</span>
+            </div>
+            <div className="pp-track">
+              <div className="pp-fill" style={{ width: pasteProgress.pct + "%" }} />
+            </div>
+          </div>
+        )}
+
+        {notice && <div className="session-notice">{t(notice)}</div>}
+
+        {rebootAsk && (
+          <div className="modal-mask">
+            <div className="modal">
+              <h3>{t("确认远程重启")}</h3>
+              <div className="modal-actions">
+                <button className="btn" onClick={() => setRebootAsk(false)}>
+                  {t("取消")}
+                </button>
+                <button className="btn primary" onClick={doReboot}>
+                  {t("确认")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isFs && (
+          <div className="session-menu-anchor">
+            <SessionMenu
+              state={{ preset, monitors, selected, isFs, clickOnly }}
+              onPreset={choosePreset}
+              onMonitor={chooseMonitor}
+              onClickOnly={() => setClickOnly((v) => !v)}
+              onOpenChange={setFsMenuOpen}
+              onFullscreen={() => {
+                void toggleFullscreen();
+              }}
+              onTerminal={openTermTab}
+              onFiles={openFilesTab}
+              onReboot={() => setRebootAsk(true)}
+              onClose={onClose}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export default Session;
