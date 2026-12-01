@@ -156,7 +156,6 @@ pub struct FrameEncoder {
     pw: u16,
     ph: u16,
     tiles: Vec<u8>,
-    rgb: Vec<u8>,
     soft_buf: Vec<u8>,
     rgba: Vec<u8>,
     h264: Option<H264Encoder>,
@@ -174,7 +173,7 @@ impl FrameEncoder {
             pw: 0,
             ph: 0,
             tiles: Vec::new(),
-            rgb: Vec::new(),
+
             soft_buf: Vec::new(),
             rgba: Vec::new(),
             h264: None,
@@ -327,21 +326,7 @@ impl FrameEncoder {
     }
 
     fn encode_jpeg(&mut self, cur: &[u8], w: i32, h: i32, q: u8) -> Option<Vec<u8>> {
-        self.rgb.clear();
-        let n = (w as usize) * (h as usize);
-        self.rgb.reserve(n * 3);
-        for i in 0..n {
-            let p = i * 4;
-            self.rgb.push(cur[p + 2]);
-            self.rgb.push(cur[p + 1]);
-            self.rgb.push(cur[p]);
-        }
-        let mut out: Vec<u8> = Vec::new();
-        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q);
-        match enc.encode(&self.rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8) {
-            Ok(_) => Some(out),
-            Err(_) => None,
-        }
+        encode_bgra_jpeg(cur, w as u16, h as u16, q)
     }
 
     /// WebP 有损整帧：BGRA -> RGBA，按 jpeg_q 作为质量编码。
@@ -540,6 +525,27 @@ fn zlib(data: &[u8]) -> Option<Vec<u8>> {
     enc.write_all(data).ok()?;
     enc.finish().ok()?;
     Some(out)
+}
+
+/// BGRA 整帧编码为 JPEG，供网页控制等需要直接图像字节的调用方复用。
+pub fn encode_bgra_jpeg(cur: &[u8], w: u16, h: u16, q: u8) -> Option<Vec<u8>> {
+    let n = (w as usize) * (h as usize);
+    if cur.len() < n * 4 {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(n * 3);
+    for i in 0..n {
+        let p = i * 4;
+        rgb.push(cur[p + 2]);
+        rgb.push(cur[p + 1]);
+        rgb.push(cur[p]);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q);
+    match enc.encode(&rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8) {
+        Ok(_) => Some(out),
+        Err(_) => None,
+    }
 }
 
 fn wrap(kind: u8, flags: u8, w: u16, h: u16, payload: &[u8]) -> Vec<u8> {

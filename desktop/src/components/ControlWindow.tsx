@@ -4,7 +4,12 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Target } from "../lib/types";
 import { useApp } from "../lib/app-context";
-import Session, { type SessionHandle, type SessionStats } from "./Session";
+import Session, {
+  type SessionHandle,
+  type SessionStats,
+  PRESET_LABEL,
+  CODEC_LABEL,
+} from "./Session";
 import SessionMenu, { type MenuState } from "./SessionMenu";
 import TermTab from "./TermTab";
 import FileTab from "./FileTab";
@@ -270,6 +275,26 @@ export default function ControlWindow() {
               <span>{t("码率")}</span>
               <span>{tip ? formatRate(tip.kbps) : "--"}</span>
             </div>
+            <div className="tip-row">
+              <span>{t("网络延迟")}</span>
+              <span>{tip && tip.latency > 0 ? `${tip.latency} ms` : "--"}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("画质")}</span>
+              <span>
+                {statuses[hover.id]
+                  ? t(PRESET_LABEL[statuses[hover.id].preset] || statuses[hover.id].preset)
+                  : "--"}
+              </span>
+            </div>
+            <div className="tip-row">
+              <span>{t("编码方式")}</span>
+              <span>
+                {statuses[hover.id]
+                  ? t(CODEC_LABEL[statuses[hover.id].codec] || statuses[hover.id].codec)
+                  : "--"}
+              </span>
+            </div>
           </div>
         )}
         {activeId != null &&
@@ -283,6 +308,7 @@ export default function ControlWindow() {
               onCodec={(c) => refs.current[activeId]?.setCodec(c)}
               onMonitor={(id) => refs.current[activeId]?.selectMonitor(id)}
               onClickOnly={() => refs.current[activeId]?.toggleClickOnly()}
+              onHud={() => refs.current[activeId]?.toggleHud()}
               onFullscreen={() => refs.current[activeId]?.toggleFullscreen()}
               onTerminal={() => refs.current[activeId]?.openTerminal()}
               onFiles={() => {

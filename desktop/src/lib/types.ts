@@ -36,6 +36,15 @@ export interface LocalInfo {
   controlling: boolean;
   otp: string;
   authMode: string;
+  webUrl: string;
+  relayId: string;
+  relayState: string; // off | connecting | online
+}
+
+export interface RelayDevice {
+  id: string;
+  name: string;
+  os: string;
 }
 
 export interface RecentDevice {
@@ -59,13 +68,14 @@ export interface Settings {
   allowFileTransfer: boolean;
   allowTerminal: boolean;
   allowReboot: boolean;
+  allowWeb: boolean;
+  webToken?: string;
   preset: string;
   removeWallpaper: boolean;
   textureRender: boolean;
-  hardwareCodec: boolean;
-  d3dRender: boolean;
   ipv6: boolean;
   relay: string;
+  relayId?: string;
   theme: string; // light | dark | blue | green
   background: string; // data URL 或空
   language: string; // zh | en
@@ -73,6 +83,8 @@ export interface Settings {
   autostart: boolean;
   pinHash: string;
   recent?: RecentDevice[];
+  codecs?: Record<string, string>;
+  fileDual?: boolean;
 }
 
 export interface Welcome {

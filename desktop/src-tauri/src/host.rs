@@ -14,13 +14,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-type WsWrite =
-    futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, Message>;
-type WsRead = futures_util::stream::SplitStream<tokio_tungstenite::WebSocketStream<TcpStream>>;
+type WsWrite<S = TcpStream> =
+    futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<S>, Message>;
+type WsRead<S = TcpStream> =
+    futures_util::stream::SplitStream<tokio_tungstenite::WebSocketStream<S>>;
 
 enum OutMsg {
     Frame(Vec<u8>),
@@ -124,10 +126,13 @@ pub async fn run_server(
     running.store(true, Ordering::Relaxed);
     eprintln!("[host] 被控服务监听 0.0.0.0:{port}");
 
+    let hub = crate::web::Hub::start(settings.clone());
+
     if ipv6 {
         let v6_settings = settings.clone();
         let v6_app = app.clone();
         let v6_running = running.clone();
+        let v6_hub = hub.clone();
         tokio::spawn(async move {
             match TcpListener::bind(("::", port)).await {
                 Ok(l) => {
@@ -140,8 +145,9 @@ pub async fn run_server(
                             Ok(Ok((stream, _))) => {
                                 let s = v6_settings.clone();
                                 let a = v6_app.clone();
+                                let h = v6_hub.clone();
                                 tokio::spawn(async move {
-                                    let _ = handle_conn(a, stream, s).await;
+                                    let _ = handle_conn(a, stream, s, h).await;
                                 });
                             }
                             Ok(Err(_)) => break,
@@ -162,8 +168,9 @@ pub async fn run_server(
                     Ok((stream, _)) => {
                         let s = settings.clone();
                         let a = app.clone();
+                        let h = hub.clone();
                         tokio::spawn(async move {
-                            let _ = handle_conn(a, stream, s).await;
+                            let _ = handle_conn(a, stream, s, h).await;
                         });
                     }
                     Err(_) => break,
@@ -171,6 +178,7 @@ pub async fn run_server(
             }
         }
     }
+    hub.stop();
     running.store(false, Ordering::Relaxed);
 }
 
@@ -182,10 +190,56 @@ async fn handle_conn(
     app: AppHandle,
     stream: TcpStream,
     settings: Arc<RwLock<Settings>>,
+    hub: Arc<crate::web::Hub>,
 ) -> Result<(), ()> {
+    // 同端口分流：网页控制的普通 HTTP 请求交给 web 模块；WebSocket 升级照常走原流程。
+    // peek 不消费字节，tungstenite 后续握手不受影响。
+    if let Some(head) = crate::web::peek_head(&stream, Duration::from_secs(2)).await {
+        let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        let is_http_method = text.starts_with("get ") || text.starts_with("post ");
+        let is_ws = text.contains("upgrade: websocket") || text.contains("upgrade:websocket");
+        if is_http_method && !is_ws {
+            let _ = crate::web::handle_http(stream, settings, hub).await;
+            return Ok(());
+        }
+    }
+
+    // 一次性密码的轮换在 serve_ws 中完成
+    conn_main(app, stream, settings).await
+}
+
+async fn conn_main(
+    app: AppHandle,
+    stream: TcpStream,
+    settings: Arc<RwLock<Settings>>,
+) -> Result<(), ()> {
+    let peer_text = stream
+        .peer_addr()
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    if !peer_text.is_empty() {
+        eprintln!("[host] 新连接 {peer_text}");
+    }
+    let ws = match tokio_tungstenite::accept_async(stream).await {
+        Ok(w) => w,
+        Err(_) => return Err(()),
+    };
+    serve_ws(app, ws, peer_text, settings).await;
+    Ok(())
+}
+
+/// 中继回拨连接也走这里：WebSocket 已建立，之后的会话流程与直连完全相同。
+pub async fn serve_ws<S>(
+    app: AppHandle,
+    ws: tokio_tungstenite::WebSocketStream<S>,
+    peer_text: String,
+    settings: Arc<RwLock<Settings>>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     // 一次性密码只有被成功用于连接之后才轮换，连接失败/握手异常都不动
     let used_otp = Arc::new(AtomicBool::new(false));
-    let result = conn_main(app.clone(), stream, settings.clone(), used_otp.clone()).await;
+    let _ = conn_session(app.clone(), ws, peer_text, settings.clone(), used_otp.clone()).await;
     if used_otp.load(Ordering::Relaxed) {
         let rotated = {
             let mut s = settings.write().unwrap();
@@ -202,26 +256,18 @@ async fn handle_conn(
             }
         }
     }
-    result
 }
 
-async fn conn_main(
+async fn conn_session<S>(
     app: AppHandle,
-    stream: TcpStream,
+    ws: tokio_tungstenite::WebSocketStream<S>,
+    peer_text: String,
     settings: Arc<RwLock<Settings>>,
     used_otp: Arc<AtomicBool>,
-) -> Result<(), ()> {
-    let peer_text = stream
-        .peer_addr()
-        .map(|p| p.to_string())
-        .unwrap_or_default();
-    if !peer_text.is_empty() {
-        eprintln!("[host] 新连接 {peer_text}");
-    }
-    let ws = match tokio_tungstenite::accept_async(stream).await {
-        Ok(w) => w,
-        Err(_) => return Err(()),
-    };
+) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (mut write, mut read) = ws.split();
 
     // 读取握手
@@ -770,7 +816,10 @@ fn clipboard_loop(
 }
 
 /// 交互终端会话：ConPTY 输出实时推给主控端，键盘输入写回伪终端。
-async fn term_loop(mut write: WsWrite, mut read: WsRead) -> Result<(), ()> {
+async fn term_loop<S>(mut write: WsWrite<S>, mut read: WsRead<S>) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let pty = match crate::conpty::PtySession::spawn(out_tx) {
         Ok(p) => p,
@@ -826,11 +875,14 @@ async fn term_loop(mut write: WsWrite, mut read: WsRead) -> Result<(), ()> {
 }
 
 /// 文件管理会话：盘符 / 目录浏览、分块下载、分块上传与增删改。
-async fn files_loop(
-    mut write: WsWrite,
-    mut read: WsRead,
+async fn files_loop<S>(
+    mut write: WsWrite<S>,
+    mut read: WsRead<S>,
     settings: Arc<RwLock<Settings>>,
-) -> Result<(), ()> {
+) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     use std::io::{Read as _, Write as _};
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
@@ -856,13 +908,38 @@ async fn files_loop(
                 let Ok(cm) = serde_json::from_str::<ClientMsg>(t.as_str()) else { continue };
                 match cm {
                     ClientMsg::FsDrives { id } => {
-                        let drives = list_drives();
+                        let allowed = settings.read().map(|s| s.allow_file_transfer).unwrap_or(false);
+                        let drives: Vec<serde_json::Value> =
+                            if allowed { list_drives() } else { Vec::new() };
                         let _ = tx.send(
-                            json!({ "t": "fsResult", "id": id, "ok": true, "kind": "drives", "drives": drives })
+                            json!({ "t": "fsResult", "id": id, "ok": allowed, "kind": "drives", "drives": drives, "message": if allowed { String::new() } else { "未允许文件管理".into() } })
+                                .to_string(),
+                        );
+                    }
+                    ClientMsg::FsQuick { id } => {
+                        let allowed = settings.read().map(|s| s.allow_file_transfer).unwrap_or(false);
+                        let dirs: Vec<_> = if allowed {
+                            crate::user_quick_dirs()
+                                .into_iter()
+                                .map(|(name, path)| json!({ "path": path, "name": name, "letter": "" }))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let _ = tx.send(
+                            json!({ "t": "fsResult", "id": id, "ok": true, "kind": "quick", "drives": dirs })
                                 .to_string(),
                         );
                     }
                     ClientMsg::FsList { id, path } => {
+                        let allowed = settings.read().map(|s| s.allow_file_transfer).unwrap_or(false);
+                        if !allowed {
+                            let _ = tx.send(
+                                json!({ "t": "fsResult", "id": id, "ok": false, "kind": "list", "path": path, "entries": [], "message": "未允许文件管理" })
+                                    .to_string(),
+                            );
+                            continue;
+                        }
                         match list_dir(&path) {
                             Ok(entries) => {
                                 let _ = tx.send(

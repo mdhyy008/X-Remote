@@ -19,6 +19,7 @@ export interface ClientHandlers {
   onFsDone?: (id: number, ok: boolean, message: string, size: number) => void;
   onFsUploadDone?: (id: number, ok: boolean, message: string) => void;
   onPasteDir?: (id: number, ok: boolean, path: string, message: string) => void;
+  onPong?: (ts: number) => void;
 }
 
 export type ClientMode = "screen" | "term" | "files";
@@ -97,6 +98,8 @@ export class RemoteClient {
         } else if (m.t === "pasteDir") {
           const r = msg as { id: number; ok: boolean; path?: string; message?: string };
           this.handlers.onPasteDir?.(r.id, r.ok, r.path ?? "", r.message ?? "");
+        } else if (m.t === "pong") {
+          this.handlers.onPong?.((msg as { ts: number }).ts);
         }
       } else if (ev.data instanceof ArrayBuffer) {
         this.handlers.onFrame(ev.data);
@@ -119,6 +122,10 @@ export class RemoteClient {
 
   verify(code: string) {
     this.send({ t: "verifyCode", code });
+  }
+
+  ping(ts: number) {
+    this.send({ t: "ping", ts });
   }
 
   selectMonitor(id: number) {
@@ -187,6 +194,10 @@ export class RemoteClient {
 
   fsDrives(id: number) {
     this.send({ t: "fsDrives", id });
+  }
+
+  fsQuick(id: number) {
+    this.send({ t: "fsQuick", id });
   }
 
   fsList(id: number, path: string) {

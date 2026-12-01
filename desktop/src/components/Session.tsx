@@ -18,19 +18,23 @@ function clamp01(v: number) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-const PRESET_LABEL: Record<string, string> = {
+export const PRESET_LABEL: Record<string, string> = {
   smooth: "流畅",
   balance: "均衡",
   hd: "高清",
   ultra: "超高清",
 };
-const CODEC_LABEL: Record<string, string> = {
+export const CODEC_LABEL: Record<string, string> = {
   auto: "自研差分",
   lossless: "无损瓦片差分",
   webp: "WebP",
   h264: "H.264 视频",
   h265: "H.265 硬件",
 };
+
+function formatRate(kbps: number) {
+  return kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${kbps} kbps`;
+}
 
 const SCAN_CTRL = 0x1d;
 const SCAN_V = 0x2f;
@@ -143,6 +147,7 @@ export interface SessionHandle {
   selectMonitor: (id: number) => void;
   toggleFullscreen: () => void;
   toggleClickOnly: () => void;
+  toggleHud: () => void;
   openTerminal: () => void;
   openFiles: () => void;
   askReboot: () => void;
@@ -153,6 +158,7 @@ export interface SessionStats {
   height: number;
   fps: number;
   kbps: number;
+  latency: number;
 }
 
 interface SessionProps {
@@ -197,6 +203,15 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const [clickOnly, setClickOnly] = useState(true);
   const clickOnlyRef = useRef(false);
   clickOnlyRef.current = clickOnly;
+  // 左上角监测信息浮层（与网页端一致）
+  const [showHud, setShowHud] = useState(true);
+  const [hudData, setHudData] = useState({
+    width: 0,
+    height: 0,
+    fps: 0,
+    kbps: 0,
+    latency: 0,
+  });
   const [code, setCode] = useState("");
   const [pwInput, setPwInput] = useState("");
   const [rebootAsk, setRebootAsk] = useState(false);
@@ -214,7 +229,7 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const downRef = useRef(false);
   const lastMoveRef = useRef(0);
   const chainRef = useRef<Promise<void>>(Promise.resolve());
-  const connectRef = useRef<() => void>(() => {});
+  const connectRef = useRef<(retry?: boolean) => void>(() => {});
   const passwordRef = useRef(target.password);
   const clipRef = useRef("");
   // 全屏下的右上角菜单展开时同样暂停输入
@@ -235,6 +250,15 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const connectedOnceRef = useRef(false);
   // 连接超时计时器：10 秒内未建立连接则判定为无法连接
   const connectTimerRef = useRef<number | null>(null);
+  // 意外断开自动重连：最多 3 次，退避 2s×n
+  const retryRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
+  const disposedRef = useRef(false);
+  const autoPauseRef = useRef(false);
+  autoPauseRef.current = autoPause;
+  // 供 onClose 判断当前状态，避免在 setStatus 更新函数里做副作用
+  const statusRef = useRef<Status>(target.askPassword ? "password" : "connecting");
+  statusRef.current = status;
   // H.264 视频解码器（WebCodecs VideoDecoder），仅在 codec=h264 时惰性创建
   const decoderRef = useRef<any>(null);
   const decoderKindRef = useRef<"h264" | "h265" | "">("");
@@ -275,17 +299,36 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   onStatsRef.current = onStats;
 
   const statsAcc = useRef({ frames: 0, bytes: 0, w: 0, h: 0, t0: performance.now() });
+  // 网络延迟（ping/pong 往返毫秒）
+  const latencyRef = useRef(0);
+  const pingSentRef = useRef(0);
+  const pingPendingRef = useRef(false);
 
   useEffect(() => {
     const timer = setInterval(() => {
       const a = statsAcc.current;
       const now = performance.now();
       const dt = Math.max((now - a.t0) / 1000, 0.001);
+      // 每秒发一次 ping 测往返延迟（上一次还没回来就跳过，避免堆积）
+      const c = clientRef.current;
+      if (c && !pingPendingRef.current) {
+        pingSentRef.current = Date.now();
+        pingPendingRef.current = true;
+        c.ping(pingSentRef.current);
+      }
       onStatsRef.current?.({
         width: a.w,
         height: a.h,
         fps: Math.round(a.frames / dt),
         kbps: Math.round((a.bytes * 8) / dt / 1000),
+        latency: latencyRef.current,
+      });
+      setHudData({
+        width: a.w,
+        height: a.h,
+        fps: Math.round(a.frames / dt),
+        kbps: Math.round((a.bytes * 8) / dt / 1000),
+        latency: latencyRef.current,
       });
       a.frames = 0;
       a.bytes = 0;
@@ -295,8 +338,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   }, []);
 
   useEffect(() => {
-    onStatusRef.current?.({ preset, monitors, selected, isFs, clickOnly, codec, codecs });
-  }, [preset, monitors, selected, isFs, clickOnly, codec, codecs]);
+    onStatusRef.current?.({ preset, monitors, selected, isFs, clickOnly, codec, codecs, hud: showHud });
+  }, [preset, monitors, selected, isFs, clickOnly, codec, codecs, showHud]);
 
   useEffect(() => {
     glRef.current = null;
@@ -373,6 +416,7 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
       codecRef.current = "auto";
       setCodec("auto");
       clientRef.current?.setCodec("auto");
+      invoke("set_device_codec", { url: target.url, codec: "auto" }).catch(console.error);
     }
   }
 
@@ -576,7 +620,13 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
 
   // 建立连接
   useEffect(() => {
-    function connect() {
+    disposedRef.current = false;
+    async function connect(retry = false) {
+      if (!retry) retryRef.current = 0;
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       clientRef.current?.close();
       closeDecoder();
       if (connectTimerRef.current) {
@@ -590,12 +640,26 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
         }
       };
       connectedOnceRef.current = false;
+      latencyRef.current = 0;
+      pingPendingRef.current = false;
       setStatus("connecting");
       setErrMsg("");
       setCode("");
-      const client = new RemoteClient(target.url, passwordRef.current, target.name ?? "", {
+      // 9 位纯数字是中继 ID，由 Rust 侧换成中继的 ws 地址；其余地址原样返回
+      let url = target.url;
+      try {
+        url = await invoke<string>("resolve_target", { url: target.url });
+      } catch (e) {
+        if (disposedRef.current) return;
+        setErrMsg(String(e));
+        setStatus("error");
+        return;
+      }
+      if (disposedRef.current) return;
+      const client = new RemoteClient(url, passwordRef.current, target.name ?? "", {
         onWelcome: (w) => {
           clearTimer();
+          retryRef.current = 0;
           connectedOnceRef.current = true;
           welcomeRef.current = w;
           // 连上之后标签名改用被控设备名
@@ -623,7 +687,14 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
             list = list.filter((x) => x !== "h264" && x !== "h265");
           }
           setCodecs(list);
-          const c = w.codec && list.includes(w.codec) ? w.codec : "auto";
+          // 优先恢复该设备上次选择的编码方式，失效则沿用对端建议
+          const remembered = settingsRef.current?.codecs?.[target.url];
+          const c =
+            remembered && list.includes(remembered)
+              ? remembered
+              : w.codec && list.includes(w.codec)
+                ? w.codec
+                : "auto";
           setCodec(c);
           client.setCodec(c);
           setStatus("connected");
@@ -643,7 +714,26 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
         },
         onClose: () => {
           clearTimer();
-          setStatus((s) => (s === "error" || s === "verify" ? s : "closed"));
+          if (disposedRef.current) return;
+          const s = statusRef.current;
+          if (s === "error" || s === "verify") return;
+          // 自动暂停且窗口不可见时不重连，等恢复可见后由 visibilitychange 处理
+          if (autoPauseRef.current && document.visibilityState === "hidden") {
+            setStatus((cur) => (cur === "paused" ? cur : "paused"));
+            return;
+          }
+          // 意外断开自动重连：最多 3 次，2s / 4s / 6s
+          if (retryRef.current < 3) {
+            retryRef.current += 1;
+            setStatus("connecting");
+            const wait = 2000 * retryRef.current;
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (!disposedRef.current) connectRef.current(true);
+            }, wait);
+            return;
+          }
+          setStatus("closed");
         },
         onFrame: (buf) => {
           statsAcc.current.frames += 1;
@@ -656,6 +746,11 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
           writeClipboard(text);
         },
         onReboot: (ok) => setNotice(ok ? "重启指令已发送" : "重启失败"),
+        onPong: (ts) => {
+          if (!pingPendingRef.current) return;
+          pingPendingRef.current = false;
+          latencyRef.current = Math.max(0, Date.now() - ts);
+        },
         onNotice: (message) => setNotice(message),
         onPasteDir: (_id, ok, path, message) => {
           const resolve = pasteDirResolveRef.current;
@@ -691,9 +786,14 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
     // 由主界面连接进来的会话先在控制界面里输密码，再发起连接
     if (gateDoneRef.current) connect();
     return () => {
+      disposedRef.current = true;
       if (connectTimerRef.current) {
         window.clearTimeout(connectTimerRef.current);
         connectTimerRef.current = null;
+      }
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
       }
       clientRef.current?.close();
       clientRef.current = null;
@@ -884,6 +984,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
     closeDecoder();
     setCodec(c);
     clientRef.current?.setCodec(c);
+    // 与该设备绑定记忆，下次连接同一设备自动用回这个编码方式
+    invoke("set_device_codec", { url: target.url, codec: c }).catch(console.error);
     clearCodecTryTimers();
     if (c === "auto" || c === "lossless") {
       // 自研差分/无损不依赖外部编解码器，切换即生效
@@ -1126,6 +1228,9 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
     toggleClickOnly: () => {
       setClickOnly((v) => !v);
     },
+    toggleHud: () => {
+      setShowHud((v) => !v);
+    },
     openTerminal: () => {
       openTermTab();
     },
@@ -1153,6 +1258,42 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
           onWheel={onCanvasWheel}
           onContextMenu={(e) => e.preventDefault()}
         />
+        {status === "connected" && showHud && (
+          <div className="session-hud">
+            <div className="tip-row">
+              <span>{t("设备名")}</span>
+              <span>{target.name || target.label || "--"}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("地址")}</span>
+              <span>{target.url}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("分辨率")}</span>
+              <span>{hudData.width && hudData.height ? `${hudData.width} × ${hudData.height}` : "--"}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("帧率")}</span>
+              <span>{`${hudData.fps} fps`}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("码率")}</span>
+              <span>{formatRate(hudData.kbps)}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("画质")}</span>
+              <span>{t(PRESET_LABEL[preset] || preset)}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("编码方式")}</span>
+              <span>{t(CODEC_LABEL[codec] || codec)}</span>
+            </div>
+            <div className="tip-row">
+              <span>{t("网络延迟")}</span>
+              <span>{hudData.latency > 0 ? `${hudData.latency} ms` : "--"}</span>
+            </div>
+          </div>
+        )}
         {status === "password" && (
           <div className="stage-gate">
             <div className="gate-panel">
@@ -1381,11 +1522,12 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
         {isFs && (
           <div className="session-menu-anchor">
             <SessionMenu
-              state={{ preset, monitors, selected, isFs, clickOnly, codec, codecs }}
+              state={{ preset, monitors, selected, isFs, clickOnly, codec, codecs, hud: showHud }}
               onPreset={choosePreset}
               onCodec={chooseCodec}
               onMonitor={chooseMonitor}
               onClickOnly={() => setClickOnly((v) => !v)}
+              onHud={() => setShowHud((v) => !v)}
               onOpenChange={setFsMenuOpen}
               onFullscreen={() => {
                 void toggleFullscreen();

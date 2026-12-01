@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>远程控制</title>
+<style>
+  :root {
+    --card: #ffffff;
+    --line: #e6e8ec;
+    --text: #1c1f24;
+    --muted: #8a9099;
+    --brand: #2f6bff;
+    --hover: #f5f6f8;
+    --danger: #e5484d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden;
+    font-family: "MiSans VF", "Microsoft YaHei", system-ui, sans-serif; }
+  #stage { position: fixed; inset: 0; }
+  #s { display: block; width: 100vw; height: 100vh; object-fit: contain; user-select: none;
+    -webkit-user-drag: none; cursor: default; touch-action: none; }
+
+  .menu-wrap { position: fixed; top: 14px; right: 14px; display: inline-flex; z-index: 30; }
+  .menu-btn { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 9px; background: rgba(20, 23, 28, 0.72);
+    color: #e8ecf3; cursor: pointer; backdrop-filter: blur(6px); transition: background .15s; }
+  .menu-btn:hover { background: rgba(32, 37, 44, 0.9); }
+
+  .ctx-menu { position: absolute; top: calc(100% + 6px); right: 0; min-width: 152px; padding: 5px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(20, 24, 33, 0.18); z-index: 21; }
+  .ctx-menu[hidden] { display: none; }
+  .ctx-item[hidden] { display: none; }
+  .ctx-item { position: relative; display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; width: 100%; height: 32px; padding: 0 10px; border: none; border-radius: 7px;
+    background: transparent; color: var(--text); font-family: inherit; font-size: 13px;
+    text-align: left; cursor: pointer; white-space: nowrap; }
+  .ctx-item:hover { background: var(--hover); }
+  .ctx-item.active { color: var(--brand); font-weight: 500; }
+  .ctx-item.active .mline-desc { color: var(--muted); }
+  .ctx-item .caret { display: flex; color: var(--muted); transition: transform .15s; }
+  .ctx-item.open .caret { transform: rotate(90deg); }
+
+  .ctx-sub { position: absolute; top: -5px; right: calc(100% + 4px); min-width: 132px; padding: 5px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(20, 24, 33, 0.18); }
+  .ctx-sub[hidden] { display: none; }
+  .ctx-sub.wide { min-width: 248px; }
+  .mline-item { height: auto; padding: 7px 10px; white-space: normal; }
+  .mline-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .mline-name { display: flex; align-items: center; }
+  .mline-desc { font-size: 11px; font-weight: 400; line-height: 1.35; color: var(--muted); }
+  .ctx-check { display: none; color: var(--brand); }
+  .ctx-item.active .ctx-check { display: flex; }
+  .ctx-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+
+  .hud { position: fixed; top: 14px; left: 14px; z-index: 25; padding: 9px 11px;
+    min-width: 156px; background: rgba(20, 23, 28, 0.72); border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 9px; color: #e8ecf3; font-size: 12px; line-height: 1.55;
+    backdrop-filter: blur(6px); pointer-events: none; }
+  .hud[hidden] { display: none; }
+  .hud-row { display: flex; justify-content: space-between; gap: 18px; }
+  .hud-row > span:first-child { color: #9aa3af; }
+  .hud-row > span:last-child { font-variant-numeric: tabular-nums; }
+
+  .footer { position: fixed; left: 0; right: 0; bottom: 8px; z-index: 20; text-align: center;
+    font-size: 12px; letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.42);
+    pointer-events: none; user-select: none; }
+</style>
+</head>
+<body>
+<div id="stage"><img id="s" alt=""></div>
+
+<div class="hud" id="hud">
+  <div class="hud-row"><span>设备名</span><span id="hudDevice">--</span></div>
+  <div class="hud-row"><span>地址</span><span id="hudAddr">--</span></div>
+  <div class="hud-row"><span>分辨率</span><span id="hudRes">--</span></div>
+  <div class="hud-row"><span>帧率</span><span id="hudFps">--</span></div>
+  <div class="hud-row"><span>码率</span><span id="hudKbps">--</span></div>
+  <div class="hud-row"><span>画质</span><span id="hudPreset">--</span></div>
+  <div class="hud-row"><span>编码方式</span><span id="hudCodec">--</span></div>
+  <div class="hud-row"><span>网络延迟</span><span id="hudLatency">--</span></div>
+</div>
+
+<div class="menu-wrap" id="menuWrap">
+  <button class="menu-btn" id="menuBtn" aria-label="菜单">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+      <circle cx="5" cy="12" r="1.9"></circle>
+      <circle cx="12" cy="12" r="1.9"></circle>
+      <circle cx="19" cy="12" r="1.9"></circle>
+    </svg>
+  </button>
+  <div class="ctx-menu" id="ctxMenu" hidden>
+    <div class="ctx-item has-sub" data-sub="quality">
+      <span>画质</span>
+      <span class="caret">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+      </span>
+      <div class="ctx-sub wide" id="qualitySub" hidden>
+        <button class="ctx-item mline-item" data-preset="smooth">
+          <span class="mline-text"><span class="mline-name">流畅</span><span class="mline-desc">60 FPS · 低画质 · 细节柔化，省带宽</span></span>
+          <span class="ctx-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+        </button>
+        <button class="ctx-item mline-item" data-preset="balance">
+          <span class="mline-text"><span class="mline-name">均衡</span><span class="mline-desc">30 FPS · 中等画质，默认推荐</span></span>
+          <span class="ctx-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+        </button>
+        <button class="ctx-item mline-item" data-preset="hd">
+          <span class="mline-text"><span class="mline-name">高清</span><span class="mline-desc">30 FPS · 高画质，细节清晰</span></span>
+          <span class="ctx-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+        </button>
+        <button class="ctx-item mline-item" data-preset="ultra">
+          <span class="mline-text"><span class="mline-name">超高清</span><span class="mline-desc">60 FPS · 最高画质，带宽最高</span></span>
+          <span class="ctx-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="ctx-item has-sub" data-sub="codec">
+      <span>编码方式</span>
+      <span class="caret">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+      </span>
+      <div class="ctx-sub wide" hidden>
+        <button class="ctx-item mline-item active" data-codec="mjpeg">
+          <span class="mline-text"><span class="mline-name">MJPEG</span><span class="mline-desc">整帧 JPEG 流，网页端固定编码</span></span>
+          <span class="ctx-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="ctx-item has-sub" data-sub="monitor" id="monItem" hidden>
+      <span>显示器</span>
+      <span class="caret">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+      </span>
+      <div class="ctx-sub" id="monSub" hidden></div>
+    </div>
+
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" id="clickOnlyItem">
+      <span>隐藏鼠标轨迹</span>
+      <span class="ctx-check" id="coCheck"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+    </button>
+
+    <button class="ctx-item" id="fsItem">
+      <span id="fsLabel">全屏</span>
+    </button>
+
+    <button class="ctx-item" id="hudItem">
+      <span>显示监测信息</span>
+      <span class="ctx-check" id="hudCheck"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg></span>
+    </button>
+  </div>
+</div>
+
+<div class="footer">X远控 __APP_VERSION__</div>
+
+<script>
+(function () {
+  var token = new URLSearchParams(location.search).get("k") || "";
+  var img = document.getElementById("s");
+  var wrap = document.getElementById("menuWrap");
+  var menuBtn = document.getElementById("menuBtn");
+  var menu = document.getElementById("ctxMenu");
+  var monItem = document.getElementById("monItem");
+  var monSub = document.getElementById("monSub");
+  var clickOnlyItem = document.getElementById("clickOnlyItem");
+  var fsItem = document.getElementById("fsItem");
+  var fsLabel = document.getElementById("fsLabel");
+  var hudItem = document.getElementById("hudItem");
+  var hud = document.getElementById("hud");
+  var hudDevice = document.getElementById("hudDevice");
+  var hudAddr = document.getElementById("hudAddr");
+  var hudRes = document.getElementById("hudRes");
+  var hudFps = document.getElementById("hudFps");
+  var hudKbps = document.getElementById("hudKbps");
+  var hudPreset = document.getElementById("hudPreset");
+  var hudCodec = document.getElementById("hudCodec");
+  var hudLatency = document.getElementById("hudLatency");
+
+  var menuOpen = false;
+  var clickOnly = true;
+  var showHud = true;
+
+  function streamUrl() { return "/stream?k=" + encodeURIComponent(token) + "&ts=" + Date.now(); }
+  img.src = streamUrl();
+  img.addEventListener("error", function () {
+    setTimeout(function () { img.src = streamUrl(); }, 1000);
+  });
+
+  function post(path, obj) {
+    try {
+      fetch(path + "?k=" + encodeURIComponent(token), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(obj),
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  // 图片 contain 布局下实际显示区域，用于坐标换算
+  function shown() {
+    var r = img.getBoundingClientRect();
+    var nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh) return r;
+    var scale = Math.min(r.width / nw, r.height / nh);
+    var w = nw * scale, h = nh * scale;
+    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+  }
+  function norm(e) {
+    var r = shown();
+    var x = (e.clientX - r.left) / r.width;
+    var y = (e.clientY - r.top) / r.height;
+    return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+  }
+
+  // ---- 菜单 ----
+  function closeSubs() {
+    document.querySelectorAll(".ctx-sub").forEach(function (el) { el.hidden = true; });
+    document.querySelectorAll(".has-sub.open").forEach(function (el) { el.classList.remove("open"); });
+  }
+  function closeMenu() {
+    menuOpen = false;
+    menu.hidden = true;
+    closeSubs();
+  }
+  function openMenu() {
+    menuOpen = true;
+    menu.hidden = false;
+  }
+
+  menuBtn.addEventListener("click", function () {
+    if (menuOpen) closeMenu(); else openMenu();
+  });
+
+  // 所有带子菜单的项（画质 / 编码方式 / 显示器）：仅点击展开，悬停不触发
+  document.querySelectorAll(".has-sub").forEach(function (item) {
+    var sub = item.querySelector(".ctx-sub");
+    item.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var willOpen = sub.hidden;
+      closeSubs();
+      if (willOpen) {
+        sub.hidden = false;
+        item.classList.add("open");
+      }
+    });
+  });
+
+  // 画质
+  function setPresetActive(v) {
+    document.querySelectorAll("[data-preset]").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-preset") === v);
+    });
+  }
+  document.querySelectorAll("[data-preset]").forEach(function (b) {
+    b.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var v = b.getAttribute("data-preset");
+      setPresetActive(v);
+      post("/config", { preset: v });
+      closeMenu();
+    });
+  });
+
+  // 隐藏鼠标轨迹
+  function renderClickOnly() {
+    clickOnlyItem.classList.toggle("active", clickOnly);
+  }
+  clickOnlyItem.addEventListener("click", function (e) {
+    e.stopPropagation();
+    clickOnly = !clickOnly;
+    renderClickOnly();
+    closeMenu();
+  });
+  renderClickOnly();
+
+  // 编码方式（网页端固定 MJPEG，仅作展示，点击收起菜单）
+  document.querySelectorAll("[data-codec]").forEach(function (b) {
+    b.addEventListener("click", function (e) {
+      e.stopPropagation();
+      closeMenu();
+    });
+  });
+
+  // 全屏
+  fsItem.addEventListener("click", function (e) {
+    e.stopPropagation();
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(function () {});
+    closeMenu();
+  });
+  document.addEventListener("fullscreenchange", function () {
+    fsLabel.textContent = document.fullscreenElement ? "还原" : "全屏";
+  });
+
+  // 显示监测信息
+  function renderHud() {
+    hud.hidden = !showHud;
+    hudItem.classList.toggle("active", showHud);
+  }
+  hudItem.addEventListener("click", function (e) {
+    e.stopPropagation();
+    showHud = !showHud;
+    renderHud();
+    closeMenu();
+  });
+  renderHud();
+
+  // 监测面板：轮询 /stats，同时用 fetch 往返测网络延迟
+  var PRESET_LABEL = { smooth: "流畅", balance: "均衡", hd: "高清", ultra: "超高清" };
+  hudAddr.textContent = location.host;
+  function formatRate(kbps) {
+    return kbps >= 1000 ? (kbps / 1000).toFixed(1) + " Mbps" : kbps + " kbps";
+  }
+  function renderStats(s, rtt) {
+    hudDevice.textContent = s.device || "--";
+    hudRes.textContent = s.width && s.height ? (s.width + " × " + s.height) : "--";
+    hudFps.textContent = (s.fps || 0) + " fps";
+    hudKbps.textContent = s.kbps ? formatRate(s.kbps) : "--";
+    hudPreset.textContent = PRESET_LABEL[s.preset] || s.preset || "--";
+    hudCodec.textContent = "MJPEG";
+    hudLatency.textContent = rtt + " ms";
+  }
+  function pollStats() {
+    var t0 = performance.now();
+    fetch("/stats?k=" + encodeURIComponent(token))
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        renderStats(s, Math.max(0, Math.round(performance.now() - t0)));
+      })
+      .catch(function () {});
+  }
+  pollStats();
+  setInterval(pollStats, 1000);
+
+  // 显示器（异步加载）
+  var monitorSel = null;
+  function buildMonitors(mons, cur) {
+    if (!mons || mons.length <= 1) { monItem.hidden = true; return; }
+    monItem.hidden = false;
+    monSub.innerHTML = "";
+    monitorSel = (typeof cur === "number") ? cur : (mons.filter(function (m) { return m.primary; })[0] || {}).id;
+    mons.forEach(function (m) {
+      var b = document.createElement("button");
+      b.className = "ctx-item" + (m.id === monitorSel ? " active" : "");
+      var label = document.createElement("span");
+      label.textContent = (m.name || ("显示器 " + (m.id + 1))) + (m.primary ? "（主）" : "");
+      var check = document.createElement("span");
+      check.className = "ctx-check";
+      check.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"></path></svg>';
+      b.appendChild(label);
+      b.appendChild(check);
+      b.addEventListener("click", function (e) {
+        e.stopPropagation();
+        monitorSel = m.id;
+        monSub.querySelectorAll(".ctx-item").forEach(function (x) { x.classList.remove("active"); });
+        b.classList.add("active");
+        post("/config", { monitor: m.id });
+        closeMenu();
+      });
+      monSub.appendChild(b);
+    });
+  }
+
+  fetch("/config?k=" + encodeURIComponent(token))
+    .then(function (r) { return r.json(); })
+    .then(function (cfg) {
+      if (cfg.preset) setPresetActive(cfg.preset);
+      buildMonitors(cfg.monitors || [], cfg.monitor);
+    })
+    .catch(function () {});
+
+  // 菜单打开时点空白处关闭，且该点击不转发给远端
+  window.addEventListener("mousedown", function (e) {
+    if (menuOpen && !wrap.contains(e.target)) closeMenu();
+  });
+  // 打开后鼠标一移到菜单（含按钮与子菜单）之外就自动收起
+  window.addEventListener("mousemove", function (e) {
+    if (!menuOpen) return;
+    if (wrap.contains(e.target)) return;
+    var r = menu.getBoundingClientRect();
+    var pad = 12;
+    if (
+      e.clientX >= r.left - pad && e.clientX <= r.right + pad &&
+      e.clientY >= r.top - pad && e.clientY <= r.bottom + pad
+    ) return;
+    closeMenu();
+  });
+  window.addEventListener("keydown", function (e) {
+    if (menuOpen && (e.key === "Escape" || e.keyCode === 27)) {
+      // 用 Esc 关菜单时，这一下不转发给远端
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeMenu();
+    }
+  });
+
+  // ---- 输入转发（菜单打开时整体禁用） ----
+  var down = {};
+  function anyDown() { for (var k in down) if (down[k]) return true; return false; }
+
+  var lastMove = 0, pending = null;
+  document.getElementById("stage").addEventListener("mousemove", function (e) {
+    if (menuOpen) return;
+    pending = norm(e);
+    if (clickOnly && !anyDown()) return;
+    var now = Date.now();
+    if (now - lastMove >= 33) {
+      lastMove = now;
+      var p = pending;
+      if (p) post("/input", { t: "move", x: p.x, y: p.y });
+    }
+  });
+
+  document.getElementById("stage").addEventListener("mousedown", function (e) {
+    if (menuOpen) return; // 菜单开启时不控制远端
+    down[e.button] = true;
+    var p = norm(e);
+    post("/input", { t: "down", x: p.x, y: p.y, b: e.button });
+    e.preventDefault();
+  });
+
+  document.getElementById("stage").addEventListener("mouseup", function (e) {
+    if (menuOpen) return;
+    down[e.button] = false;
+    var p = norm(e);
+    post("/input", { t: "up", x: p.x, y: p.y, b: e.button });
+    e.preventDefault();
+  });
+
+  window.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  window.addEventListener("wheel", function (e) {
+    if (menuOpen || wrap.contains(e.target)) return;
+    e.preventDefault();
+    var p = norm(e);
+    var d = (e.deltaY > 0 ? -120 : 120);
+    post("/input", { t: "wheel", x: p.x, y: p.y, d: d });
+  }, { passive: false });
+
+  window.addEventListener("keydown", function (e) {
+    if (menuOpen || wrap.contains(e.target)) return;
+    post("/input", { t: "key", v: e.keyCode || e.which || 0, down: true });
+    e.preventDefault();
+  });
+  window.addEventListener("keyup", function (e) {
+    if (menuOpen || wrap.contains(e.target)) return;
+    post("/input", { t: "key", v: e.keyCode || e.which || 0, down: false });
+    e.preventDefault();
+  });
+
+  window.addEventListener("blur", function () {
+    for (var b = 0; b < 3; b++) down[b] = false;
+    if (menuOpen) return;
+    var r = shown();
+    var x = 0.5, y = 0.5;
+    if (r.width && r.height) {
+      x = (window.innerWidth / 2 - r.left) / r.width;
+      y = (window.innerHeight / 2 - r.top) / r.height;
+      x = Math.min(1, Math.max(0, x));
+      y = Math.min(1, Math.max(0, y));
+    }
+    [0, 1, 2].forEach(function (b) { post("/input", { t: "up", x: x, y: y, b: b }); });
+  });
+})();
+</script>
+</body>
+</html>

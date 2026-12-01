@@ -31,14 +31,17 @@ pub struct Settings {
     pub allow_file_transfer: bool,
     pub allow_terminal: bool,
     pub allow_reboot: bool,
+    // 浏览器网页控制
+    pub allow_web: bool,
+    pub web_token: String,
     // 传输
     pub preset: String,
     pub remove_wallpaper: bool,
     pub texture_render: bool,
-    pub hardware_codec: bool,
-    pub d3d_render: bool,
     pub ipv6: bool,
     pub relay: String,
+    // 中继分配的设备 ID，由中继服务端下发
+    pub relay_id: String,
     // 外观
     pub theme: String,      // light | dark | blue | green
     pub background: String, // data URL 或空
@@ -49,6 +52,10 @@ pub struct Settings {
     pub pin_hash: String,
     // 连接过的设备
     pub recent: Vec<RecentDevice>,
+    // 每台设备记忆的编码方式，键为设备 url
+    pub codecs: std::collections::HashMap<String, String>,
+    // 文件管理上次使用的单双栏模式
+    pub file_dual: bool,
     // 运行时一次性密码，不落盘
     #[serde(skip)]
     pub otp: String,
@@ -69,13 +76,14 @@ impl Default for Settings {
             allow_file_transfer: false,
             allow_terminal: false,
             allow_reboot: false,
+            allow_web: false,
+            web_token: String::new(),
             preset: "hd".to_string(),
             remove_wallpaper: false,
             texture_render: false,
-            hardware_codec: false,
-            d3d_render: false,
             ipv6: false,
             relay: String::new(),
+            relay_id: String::new(),
             theme: "light".to_string(),
             background: String::new(),
             language: "zh".to_string(),
@@ -83,6 +91,8 @@ impl Default for Settings {
             autostart: false,
             pin_hash: String::new(),
             recent: Vec::new(),
+            codecs: std::collections::HashMap::new(),
+            file_dual: false,
             otp: String::new(),
         }
     }
@@ -105,6 +115,27 @@ pub fn new_otp() -> String {
     let mut x = nanos.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     x ^= x >> 33;
     format!("{:06}", (x % 1_000_000) as u32)
+}
+
+/// 网页控制访问密钥：32 位十六进制，无 rand 依赖。
+pub fn new_web_token() -> String {
+    fn mix(mut x: u64) -> u64 {
+        x = x.wrapping_add(0x9e3779b97f4a7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        x ^ (x >> 31)
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let stack = &nanos as *const _ as u64;
+    let name: u64 = machine_name()
+        .bytes()
+        .fold(0u64, |h, b| h.wrapping_mul(1099511628211) ^ b as u64);
+    let a = mix(nanos ^ stack);
+    let b = mix(a ^ (std::process::id() as u64) ^ name);
+    format!("{a:016x}{b:016x}")
 }
 
 /// 程序目录/data —— 不写系统盘用户目录。

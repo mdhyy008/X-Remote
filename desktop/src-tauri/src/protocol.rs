@@ -66,6 +66,10 @@ pub enum ClientMsg {
     FsDrives {
         id: u64,
     },
+    // 被控端常用目录（桌面/下载等）
+    FsQuick {
+        id: u64,
+    },
     FsList {
         id: u64,
         path: String,

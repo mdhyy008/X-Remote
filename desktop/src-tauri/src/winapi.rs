@@ -206,6 +206,38 @@ pub const CF_UNICODETEXT: u32 = 13;
 pub const CF_HDROP: u32 = 15;
 pub const GMEM_MOVEABLE: u32 = 0x0002;
 
+// ---- 文件夹选择框 ----
+pub const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+pub const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
+pub type BFFCALLBACK = Option<unsafe extern "system" fn(HWND, u32, LPARAM, LPARAM) -> i32>;
+
+#[repr(C)]
+pub struct BROWSEINFOW {
+    pub hwndOwner: HWND,
+    pub pidlRoot: *mut c_void,
+    pub pszDisplayName: *mut u16,
+    pub lpszTitle: *const u16,
+    pub ulFlags: u32,
+    pub lpfn: BFFCALLBACK,
+    pub lParam: LPARAM,
+    pub iImage: i32,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub fn SHBrowseForFolderW(lpbi: *mut BROWSEINFOW) -> *mut c_void;
+    pub fn SHGetPathFromIDListW(pidl: *const c_void, pszPath: *mut u16) -> BOOL;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
+    pub fn CoUninitialize();
+    pub fn CoTaskMemFree(pv: *mut c_void);
+}
+
 #[link(name = "shell32")]
 extern "system" {
     pub fn DragQueryFileW(hdrop: HANDLE, ifile: u32, lpszfile: *mut u16, cch: u32) -> u32;

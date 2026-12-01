@@ -316,6 +316,11 @@ export default function SettingsPage() {
                 checked={draft.allowReboot}
                 onChange={(v) => update("allowReboot", v)}
               />
+              <Toggle
+                label={t("通过网页控制屏幕")}
+                checked={draft.allowWeb}
+                onChange={(v) => update("allowWeb", v)}
+              />
             </div>
           </section>
 
@@ -340,13 +345,25 @@ export default function SettingsPage() {
                 onChange={(v) => update("ipv6", v)}
               />
               <Field label={t("中继服务器")}>
-                <input
-                  type="text"
-                  value={draft.relay}
-                  placeholder={t("未开放")}
-                  disabled
-                  onChange={(e) => update("relay", e.target.value)}
-                />
+                <div className="field-line">
+                  <input
+                    type="text"
+                    value={draft.relay}
+                    placeholder="relay.example.com"
+                    spellCheck={false}
+                    onChange={(e) => update("relay", e.target.value)}
+                  />
+                  <button
+                    className="icon-btn"
+                    title={t("使用说明")}
+                    onClick={() => invoke("open_manual").catch(console.error)}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z" />
+                      <path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20" />
+                    </svg>
+                  </button>
+                </div>
               </Field>
             </div>
           </section>
@@ -363,18 +380,6 @@ export default function SettingsPage() {
                 label={t("启用纹理渲染")}
                 checked={draft.textureRender}
                 onChange={(v) => update("textureRender", v)}
-              />
-              <Toggle
-                label={t("启用硬件编解码")}
-                checked={draft.hardwareCodec}
-                onChange={(v) => update("hardwareCodec", v)}
-                disabled
-              />
-              <Toggle
-                label={t("启用D3D渲染")}
-                checked={draft.d3dRender}
-                onChange={(v) => update("d3dRender", v)}
-                disabled
               />
             </div>
           </section>
@@ -460,6 +465,14 @@ export default function SettingsPage() {
                 label={t("开机自启")}
                 checked={draft.autostart}
                 onChange={(v) => update("autostart", v)}
+              />
+              <Toggle
+                label={t("双栏文件管理")}
+                checked={!!draft.fileDual}
+                onChange={(v) => {
+                  update("fileDual", v);
+                  invoke("set_file_dual", { dual: v }).catch(console.error);
+                }}
               />
             </div>
           </section>

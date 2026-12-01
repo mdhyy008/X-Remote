@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>X远控 · 使用说明书</title>
+<script>
+(function () {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    function apply() {
+        document.documentElement.setAttribute('data-bs-theme', mq.matches ? 'dark' : 'light');
+    }
+    apply();
+    if (mq.addEventListener) mq.addEventListener('change', apply);
+    else if (mq.addListener) mq.addListener(apply);
+})();
+</script>
+<link rel="stylesheet" href="bootstrap.min.css">
+<link rel="stylesheet" href="bootstrap-icons.min.css">
+<style>
+    html {
+        scroll-padding-top: 16px;
+    }
+    body {
+        padding: 0 0 96px;
+        line-height: 1.75;
+        font-family: "MiSans", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    }
+    .manual-layout {
+        display: flex;
+        align-items: flex-start;
+        gap: 36px;
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 24px 20px 0;
+    }
+    .manual-side {
+        flex: 0 0 208px;
+        width: 208px;
+        position: sticky;
+        top: 24px;
+    }
+    .manual-side .side-brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 4px 10px 0;
+        font-weight: 700;
+    }
+    .manual-side .side-brand .bi {
+        font-size: 20px;
+        line-height: 1;
+        color: var(--bs-primary);
+    }
+    .toc {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin-top: 16px;
+    }
+    .toc a {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 13px;
+        text-decoration: none;
+        padding: 6px 10px;
+        border-radius: 8px;
+        color: var(--bs-secondary-color);
+        transition: background .15s, color .15s;
+    }
+    .toc a .num {
+        width: 18px;
+        flex: 0 0 18px;
+        text-align: center;
+        font-size: 11px;
+        color: var(--bs-tertiary-color);
+        font-variant-numeric: tabular-nums;
+    }
+    .toc a:hover {
+        background: var(--bs-tertiary-bg);
+        color: var(--bs-body-color);
+    }
+    .toc a.active {
+        background: var(--bs-primary-bg-subtle);
+        color: var(--bs-primary-text-emphasis);
+        font-weight: 600;
+    }
+    .toc a.active .num {
+        color: var(--bs-primary-text-emphasis);
+    }
+
+    .manual {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: 880px;
+    }
+
+    .manual-hero {
+        position: relative;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        border-radius: 20px;
+        border: 1px solid var(--bs-border-color);
+        background: linear-gradient(135deg, var(--bs-primary-bg-subtle), var(--bs-tertiary-bg) 60%, var(--bs-body-bg));
+        padding: 38px 40px;
+        margin-bottom: 28px;
+    }
+    .manual-hero .hero-badge {
+        display: inline-block;
+        padding: 3px 12px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--bs-primary);
+        color: #fff;
+    }
+    .manual-hero h1 {
+        font-size: 32px;
+        font-weight: 800;
+        letter-spacing: -.02em;
+        margin: 12px 0 6px;
+    }
+    .manual-hero .lead {
+        font-size: 14px;
+        color: var(--bs-secondary-color);
+        margin-bottom: 20px;
+    }
+    .manual-hero .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .manual-hero .hero-actions .btn .bi {
+        margin-right: 6px;
+    }
+    .hero-art {
+        flex: 0 0 300px;
+        max-width: 300px;
+    }
+    .art-stack {
+        position: relative;
+        height: 208px;
+    }
+    .art-zone {
+        position: absolute;
+        inset: 42px 18px 8px;
+        border: 2px dashed var(--bs-primary-border-subtle);
+        border-radius: 18px;
+        background: var(--bs-primary-bg-subtle);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+    }
+    .art-zone .bi {
+        font-size: 46px;
+        line-height: 1;
+        color: var(--bs-primary);
+    }
+    .art-zone span {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--bs-primary-text-emphasis);
+    }
+    .art-chip {
+        position: absolute;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 12px;
+        border-radius: 10px;
+        background: var(--bs-body-bg);
+        border: 1px solid var(--bs-border-color);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, .08);
+        font-size: 12px;
+        white-space: nowrap;
+        animation: artFloat 4s ease-in-out infinite alternate;
+    }
+    .art-chip .bi {
+        font-size: 16px;
+        line-height: 1;
+    }
+    .art-chip-1 {
+        top: 2px;
+        left: -6px;
+        rotate: -4deg;
+    }
+    .art-chip-1 .bi {
+        color: var(--bs-danger);
+    }
+    .art-chip-2 {
+        top: 24px;
+        right: -10px;
+        rotate: 3deg;
+        animation-duration: 5s;
+        animation-delay: -1.5s;
+    }
+    .art-chip-2 .bi {
+        color: var(--bs-warning);
+    }
+    .art-chip-3 {
+        bottom: 34px;
+        left: -10px;
+        rotate: 2deg;
+        animation-duration: 6s;
+        animation-delay: -3s;
+    }
+    .art-chip-3 .bi {
+        color: var(--bs-purple);
+    }
+    @keyframes artFloat {
+        from { transform: translateY(-4px); }
+        to { transform: translateY(4px); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .art-chip { animation: none; }
+    }
+
+    .manual h2 {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 21px;
+        font-weight: 700;
+        margin: 52px 0 16px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--bs-border-color);
+        scroll-margin-top: 16px;
+    }
+    .manual h2 .step {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 28px;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--bs-primary-bg-subtle);
+        color: var(--bs-primary-text-emphasis);
+        font-size: 13px;
+        font-weight: 700;
+    }
+    .manual h3 {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 26px 0 10px;
+    }
+    .manual code {
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: var(--bs-tertiary-bg);
+        color: var(--bs-body-color);
+        font-size: 13px;
+    }
+    .manual pre {
+        background: var(--bs-tertiary-bg);
+        border: 1px solid var(--bs-border-color);
+        border-radius: 12px;
+        padding: 14px 16px;
+        overflow-x: auto;
+        font-size: 13px;
+        line-height: 1.6;
+    }
+    .manual pre code {
+        padding: 0;
+        background: none;
+    }
+
+    .quick-steps {
+        list-style: none;
+        padding: 0;
+        margin: 16px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+    .quick-steps li {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 12px 14px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 12px;
+        background: var(--bs-body-bg);
+    }
+    .quick-steps .qs-num {
+        flex: 0 0 26px;
+        height: 26px;
+        border-radius: 50%;
+        background: var(--bs-primary);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .feature-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 12px;
+        margin: 18px 0;
+    }
+    .feature-card {
+        border: 1px solid var(--bs-border-color);
+        border-radius: 12px;
+        padding: 16px;
+        background: var(--bs-body-bg);
+    }
+    .feature-card .bi {
+        font-size: 20px;
+        line-height: 1;
+        color: var(--bs-primary);
+    }
+    .feature-card h6 {
+        margin: 10px 0 4px;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    .feature-card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--bs-secondary-color);
+    }
+
+    .manual-figure {
+        margin: 20px 0;
+        padding: 18px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 14px;
+        background: var(--bs-tertiary-bg);
+        text-align: center;
+    }
+    .manual-figure svg {
+        width: 100%;
+        max-width: 720px;
+        height: auto;
+        display: inline-block;
+    }
+    .manual-figure img {
+        width: 100%;
+        max-width: 720px;
+        height: auto;
+        display: inline-block;
+        border-radius: 10px;
+    }
+    .manual-figure figcaption {
+        margin-top: 10px;
+        font-size: 12px;
+        color: var(--bs-secondary-color);
+    }
+    .mock-svg text {
+        font-family: inherit;
+    }
+
+    .manual-table {
+        margin-top: 8px;
+    }
+    .manual-table th {
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .manual-accordion {
+        border: 1px solid var(--bs-border-color);
+        border-radius: 14px;
+        overflow: hidden;
+        margin-top: 8px;
+    }
+    .manual-accordion .accordion-item:last-child .accordion-button.collapsed,
+    .manual-accordion .accordion-item:last-child .accordion-collapse {
+        border-bottom: 0;
+    }
+    .manual-accordion .accordion-header {
+        margin: 0;
+        font-size: inherit;
+    }
+    .manual-accordion .accordion-button {
+        font-size: 14px;
+        font-weight: 600;
+        padding: 14px 18px;
+    }
+    .manual-accordion .accordion-button:not(.collapsed) {
+        background: var(--bs-primary-bg-subtle);
+        color: var(--bs-primary-text-emphasis);
+    }
+    .manual-accordion .accordion-body {
+        font-size: 14px;
+    }
+    .manual-accordion .accordion-body ul {
+        margin-bottom: 0;
+    }
+
+    .about-card {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-top: 12px;
+        padding: 18px 20px;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 14px;
+        background: var(--bs-body-bg);
+    }
+    .about-avatar {
+        flex: 0 0 46px;
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        background: var(--bs-primary-bg-subtle);
+        color: var(--bs-primary-text-emphasis);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 22px;
+    }
+    .about-card .about-name {
+        font-weight: 600;
+        font-size: 14px;
+    }
+    .about-card .about-link {
+        font-size: 13px;
+        color: var(--bs-secondary-color);
+        text-decoration: none;
+    }
+    .about-card .about-link:hover {
+        color: var(--bs-primary);
+    }
+
+    .footer {
+        margin-top: 56px;
+        padding-top: 16px;
+        border-top: 1px solid var(--bs-border-color);
+        font-size: 12px;
+        color: var(--bs-secondary-color);
+        text-align: center;
+    }
+
+    .back-top {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+        opacity: 0;
+        visibility: hidden;
+        transform: translateY(8px);
+        transition: opacity .2s, transform .2s, visibility .2s;
+    }
+    .back-top.show {
+        opacity: 1;
+        visibility: visible;
+        transform: none;
+    }
+
+    .alert .bi {
+        flex: none;
+    }
+
+    @media (max-width: 900px) {
+        .manual-layout {
+            display: block;
+            padding-top: 16px;
+        }
+        .manual-side {
+            position: static;
+            width: auto;
+        }
+        .toc {
+            flex-direction: row;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 24px;
+        }
+        .toc a {
+            border: 1px solid var(--bs-border-color);
+            border-radius: 999px;
+            padding: 4px 12px;
+        }
+        .toc a .num {
+            display: none;
+        }
+        .manual-hero {
+            flex-direction: column;
+            align-items: flex-start;
+            padding: 26px 22px;
+        }
+        .hero-art {
+            flex: 0 0 auto;
+            align-self: center;
+            width: 78%;
+            max-width: 280px;
+        }
+        .manual-hero h1 {
+            font-size: 26px;
+        }
+    }
+</style>
+</head>
+<body data-bs-spy="scroll" data-bs-target="#manualToc" data-bs-root-margin="0px 0px -55%" data-bs-smooth-scroll="true" tabindex="0">
+<a id="top"></a>
+<div class="manual-layout">
+
+    <aside class="manual-side">
+        <div class="side-brand">
+            <i class="bi bi-pc-display"></i>
+            <span>X远控</span>
+        </div>
+        <nav class="toc" id="manualToc">
+            <a class="nav-link" href="#intro"><span class="num">01</span>简介</a>
+            <a class="nav-link" href="#start"><span class="num">02</span>安装与启动</a>
+            <a class="nav-link" href="#connect"><span class="num">03</span>连接设备</a>
+            <a class="nav-link" href="#screen"><span class="num">04</span>屏幕控制</a>
+            <a class="nav-link" href="#files"><span class="num">05</span>文件管理</a>
+            <a class="nav-link" href="#terminal"><span class="num">06</span>远程终端</a>
+            <a class="nav-link" href="#clipboard"><span class="num">07</span>剪贴板与文件粘贴</a>
+            <a class="nav-link" href="#web"><span class="num">08</span>网页控制</a>
+            <a class="nav-link" href="#relay"><span class="num">09</span>中继服务器</a>
+            <a class="nav-link" href="#settings"><span class="num">10</span>设置项</a>
+            <a class="nav-link" href="#security"><span class="num">11</span>安全建议</a>
+            <a class="nav-link" href="#trouble"><span class="num">12</span>常见问题</a>
+        </nav>
+    </aside>
+
+    <main class="manual">
+
+        <header class="manual-hero">
+            <div>
+                <span class="hero-badge">使用说明书</span>
+                <h1>X远控</h1>
+                <div class="lead">局域网电脑远程控制工具</div>
+                <div class="hero-actions">
+                    <a href="#start" class="btn btn-primary btn-sm">
+                        <i class="bi bi-rocket-takeoff"></i>快速开始
+                    </a>
+                    <a href="#relay" class="btn btn-outline-secondary btn-sm">
+                        <i class="bi bi-diagram-3"></i>中继部署
+                    </a>
+                </div>
+            </div>
+            <div class="hero-art" aria-hidden="true">
+                <div class="art-stack">
+                    <div class="art-chip art-chip-1"><i class="bi bi-hdd-network-fill"></i>192.168.1.10</div>
+                    <div class="art-chip art-chip-2"><i class="bi bi-badge-hd-fill"></i>H.264</div>
+                    <div class="art-chip art-chip-3"><i class="bi bi-terminal-fill"></i>远程终端</div>
+                    <div class="art-zone">
+                        <i class="bi bi-display-fill"></i>
+                        <span>局域网直连</span>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <h2 id="intro"><span class="step">1</span>简介</h2>
+        <p>X远控用于控制局域网内的另一台电脑。两台电脑在同一网络即可直连，不经过云端，无需注册登录，装好即用；跨网络时可通过自建中继服务器连接。</p>
+        <p>软件分为「被控端」和「主控端」两种角色，但同一份程序既能被控也能控制别人。</p>
+
+        <div class="feature-grid">
+            <div class="feature-card">
+                <i class="bi bi-display"></i>
+                <h6>屏幕控制</h6>
+                <p>实时画面与鼠标键盘操作，多档画质与编码方式按需切换。</p>
+            </div>
+            <div class="feature-card">
+                <i class="bi bi-folder2-open"></i>
+                <h6>文件管理</h6>
+                <p>浏览、上传、下载对方磁盘上的文件与文件夹，支持双栏互传。</p>
+            </div>
+            <div class="feature-card">
+                <i class="bi bi-terminal"></i>
+                <h6>远程终端</h6>
+                <p>基于 xterm 的交互式命令行，直接在对方电脑上执行指令。</p>
+            </div>
+            <div class="feature-card">
+                <i class="bi bi-globe2"></i>
+                <h6>网页控制</h6>
+                <p>开一个带密钥的网页，用任意设备的浏览器操作本机屏幕。</p>
+            </div>
+            <div class="feature-card">
+                <i class="bi bi-diagram-3"></i>
+                <h6>中继连接</h6>
+                <p>不在同一局域网也没关系，自建中继服务器把两端配对转发。</p>
+            </div>
+            <div class="feature-card">
+                <i class="bi bi-shield-lock"></i>
+                <h6>安全验证</h6>
+                <p>固定密码、一次性密码、双重认证与逐项权限开关。</p>
+            </div>
+        </div>
+
+        <h2 id="start"><span class="step">2</span>安装与启动</h2>
+        <ol class="quick-steps">
+            <li><span class="qs-num">1</span><div>把 <code>XRemote.exe</code> 放到任意目录，双击运行，无需安装。</div></li>
+            <li><span class="qs-num">2</span><div>程序启动后本机自动作为被控端监听，默认端口 <code>41050</code>。</div></li>
+            <li><span class="qs-num">3</span><div>在另一台电脑上同样运行程序，在「远程连接」里填对方地址与端口后连接。</div></li>
+            <li><span class="qs-num">4</span><div>首次连接若对方需要密码或确认，按提示输入密码或在本机点接受。</div></li>
+        </ol>
+        <ul>
+            <li>关闭主窗口会收进系统托盘，点托盘图标可重新打开；托盘菜单里可以退出程序。</li>
+            <li>需要开机自动运行，可在「设置 → 软件 → 行为 → 开机自启」打开。</li>
+            <li>程序数据（配置、下载的文件、粘贴暂存）都保存在程序所在目录的 <code>data</code> 文件夹，不写系统盘。</li>
+        </ul>
+        <figure class="manual-figure">
+            <img src="manual_main.jpg" alt="X远控主界面">
+            <figcaption>主界面：左侧导航，中间远程连接与连接过的设备，右侧本机信息与局域网设备</figcaption>
+        </figure>
+
+        <h2 id="connect"><span class="step">3</span>连接设备</h2>
+        <h3>局域网直连</h3>
+        <ul>
+            <li>同一局域网内、正在运行的设备会自动出现在「局域网设备」卡片中，显示设备名、地址与是否需要密码。</li>
+            <li>在「远程连接」里填对方地址（如 <code>192.168.1.10</code>）和端口（默认 <code>41050</code>），点「连接」。</li>
+            <li>连接过的设备会留在「连接过的设备」里，点卡片直接连接，右键可快速打开屏幕控制、文件管理、终端。</li>
+            <li>同一台设备可以同时打开屏幕控制、文件管理、终端多个标签，互不影响。</li>
+        </ul>
+        <figure class="manual-figure">
+            <img src="manual_connect.jpg" alt="正在建立连接">
+            <figcaption>连接中：正在与被控端建立连接，等待密码验证或本机确认</figcaption>
+        </figure>
+        <h3>中继连接</h3>
+        <ul>
+            <li>双方在「设置 → 网络 → 中继服务器」填同一个中继地址后，被控端会自动上线，本机卡片出现 9 位「中继 ID」。</li>
+            <li>主控端在地址框直接输入这 9 位数字即可连接，此时忽略端口框。</li>
+            <li>设备卡片右侧可在「局域网」与「中继」之间切换，中继视图列出中继上的在线设备，点击即可连接。</li>
+        </ul>
+
+        <h2 id="screen"><span class="step">4</span>屏幕控制</h2>
+        <figure class="manual-figure">
+            <img src="manual_screen.jpg" alt="屏幕控制界面">
+            <figcaption>屏幕控制：左上角浮窗实时显示分辨率、帧率、码率、画质、编码方式与网络延迟</figcaption>
+        </figure>
+        <ul>
+            <li><strong>画质</strong>：流畅、均衡、高清、超高清四档，画质越高越清晰、带宽占用越大。</li>
+            <li><strong>编码方式</strong>：自研差分、无损瓦片差分、WebP、H.264、H.265（后两者需被控端有可用硬件编码器）。未支持的方式会自动回退。</li>
+            <li><strong>多显示器</strong>：多屏时可选择要控制哪一块。</li>
+            <li><strong>窗口</strong>：支持全屏、隐藏鼠标轨迹，以及显示分辨率 / 帧率 / 码率 / 延迟等监测信息。</li>
+            <li><strong>标签悬停</strong>：控制窗口顶部是标签栏，悬停可看到该会话的画质、编码方式等信息。</li>
+            <li><strong>键盘</strong>：输入走物理扫描码，中文由被控端自己的输入法组词，主控端无需切换输入法。</li>
+        </ul>
+
+        <h2 id="files"><span class="step">5</span>文件管理</h2>
+        <ul>
+            <li><strong>模式</strong>：分单栏与双栏两种模式，可在文件管理页切换，或勾选「设置 → 软件 → 行为 → 双栏文件管理」。</li>
+            <li><strong>浏览</strong>：支持盘符与常用目录（桌面、下载、文档、图片）浏览。</li>
+            <li><strong>操作</strong>：新建文件夹、重命名、删除、上传、下载。</li>
+            <li><strong>下载</strong>：双击文件下载；下载整个文件夹会保留目录结构。下载位置可临时选择，默认在程序目录的 <code>data/downloads</code>。</li>
+            <li><strong>互传</strong>：双栏模式下可以把文件从一栏复制或移动到另一栏。</li>
+        </ul>
+
+        <h2 id="terminal"><span class="step">6</span>远程终端</h2>
+        <p>提供基于 xterm 的交互式命令行，需被控端在「设置 → 被控端 → 被控权限」中开启「使用终端」，否则无法建立会话。关闭权限后，已建立的终端会话也会被拒绝。</p>
+
+        <h2 id="clipboard"><span class="step">7</span>剪贴板与文件粘贴</h2>
+        <ul>
+            <li><strong>文本同步</strong>：被控端开启「同步剪切板」后，两端复制的文本自动同步。</li>
+            <li><strong>文件粘贴</strong>：被控端开启「复制粘贴文件」后，主控端复制的文件或文件夹可直接在被控端按 <code>Ctrl+V</code> 粘贴，带传输进度。</li>
+            <li><strong>暂存</strong>：粘贴的暂存内容放在程序目录的 <code>data/paste</code>，过期的暂存目录会自动清理。</li>
+        </ul>
+
+        <h2 id="web"><span class="step">8</span>网页控制</h2>
+        <ul>
+            <li>在「设置 → 被控端 → 被控权限 → 通过网页控制屏幕」开启后，本机卡片会出现「网页控制地址」，地址里带一段随机密钥。</li>
+            <li>用任意设备上的浏览器打开这个地址，即可看到实时画面，并用鼠标键盘操作本机。</li>
+            <li>关闭该开关后，原地址立即失效。</li>
+        </ul>
+        <div class="alert alert-warning d-flex gap-2 align-items-start" role="alert">
+            <i class="bi bi-exclamation-triangle-fill"></i>
+            <div>拿到链接的人即可操作本机，请只在可信网络内分享。网页控制地址带密钥，等同于操作本机的凭证，不要外传。</div>
+        </div>
+
+        <h2 id="relay"><span class="step">9</span>中继服务器</h2>
+        <h3>作用</h3>
+        <p>当两台电脑不在同一局域网时，主控端与被控端都主动连接中继服务器，由中继按会话把两边配对后原样转发数据。中继不解析、不保存画面与操作内容，只做字节管道。</p>
+
+        <h3>部署</h3>
+        <p>中继是单个 Go 程序，源码在项目的 <code>relay/</code> 目录。</p>
+        <pre><code>cd relay
+go build -o xrelay .
+
+# 交叉编译到 Linux 服务器
+GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o xrelay_linux_amd64 .</code></pre>
+        <p>运行：</p>
+        <pre><code>./xrelay -listen :41051</code></pre>
+        <table class="table table-sm table-striped table-hover manual-table">
+            <thead><tr><th style="width:28%">参数</th><th style="width:20%">默认</th><th>说明</th></tr></thead>
+            <tbody>
+            <tr><td><code>-listen</code></td><td><code>:41051</code></td><td>监听地址</td></tr>
+            <tr><td><code>-max-sessions</code></td><td><code>8</code></td><td>每台被控端并发会话上限</td></tr>
+            <tr><td><code>-wait</code></td><td><code>15s</code></td><td>主控端等待被控端回拨的超时</td></tr>
+            <tr><td><code>-max-ip</code></td><td><code>32</code></td><td>单 IP 并发连接上限</td></tr>
+            </tbody>
+        </table>
+
+        <h3>宝塔面板部署</h3>
+        <p>宝塔面板可以直接添加 Go 可执行程序：编译好 <code>xrelay_linux_amd64</code> 上传到服务器，在「网站 → Go 项目」新建项目，启动文件选它，端口填 <code>41051</code>，保存后由宝塔守护进程自动运行、掉线自动拉起。再在站点「反向代理」里把域名转发到 <code>127.0.0.1:41051</code>。</p>
+
+        <h3>反向代理</h3>
+        <p>中继本身不做 TLS，建议在前面用反向代理接上域名与证书。Caddy 示例：</p>
+        <pre><code>relay.example.com {
+    reverse_proxy 127.0.0.1:41051
+}</code></pre>
+        <p>nginx 示例：</p>
+        <pre><code>server {
+    listen 443 ssl;
+    server_name relay.example.com;
+    ssl_certificate     /etc/ssl/relay.crt;
+    ssl_certificate_key /etc/ssl/relay.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:41051;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 3600s;
+    }
+}</code></pre>
+
+        <h3>使用</h3>
+        <ul>
+            <li>被控端与主控端都在「设置 → 网络 → 中继服务器」填写同一个地址。域名自动走 <code>wss://</code>（443），IP 默认走 <code>ws://</code>（41051），也可显式写 <code>ws://</code> / <code>wss://</code> 前缀与端口。</li>
+            <li>被控端上线后本机卡片显示 9 位中继 ID，把它告诉主控端。</li>
+            <li>主控端在地址框输入这个 ID 即可连接。</li>
+        </ul>
+        <div class="alert alert-warning d-flex gap-2 align-items-start" role="alert">
+            <i class="bi bi-exclamation-triangle-fill"></i>
+            <div>反向代理务必把客户端真实 IP 通过 <code>X-Forwarded-For</code> 传给中继，否则单 IP 并发限制会按代理 IP 计算；TLS 证书要有效，使用自签证书时两端都可能连不上。</div>
+        </div>
+
+        <h2 id="settings"><span class="step">10</span>设置项</h2>
+        <figure class="manual-figure">
+            <img src="manual_settings.jpg" alt="X远控设置界面">
+            <figcaption>设置界面：安全验证、被控权限、网络等分组，每一项独立开关</figcaption>
+        </figure>
+        <table class="table table-sm table-striped table-hover manual-table">
+            <thead><tr><th style="width:30%">设置</th><th>说明</th></tr></thead>
+            <tbody>
+            <tr><td>鉴权方式</td><td>无密码、固定密码、一次性密码（6 位随机数，用后轮换）、弹窗确认（连接时在本机点接受）。</td></tr>
+            <tr><td>双重认证验证码</td><td>在密码之外再要求输入本机弹出的 6 位验证码。</td></tr>
+            <tr><td>PIN 码</td><td>给本机程序窗口加锁，离开时防止他人操作。</td></tr>
+            <tr><td>被控权限</td><td>键鼠控制、剪切板同步、复制粘贴文件、文件管理、终端、远程重启、网页控制，逐项开关。关闭的权限即使会话已建立也会被拒绝。</td></tr>
+            <tr><td>被控端口</td><td>默认 41050，修改后重启生效。</td></tr>
+            <tr><td>拒绝局域网扫描</td><td>开启后本机不在局域网设备列表中自动出现。</td></tr>
+            <tr><td>启用 IPv6 连接</td><td>允许通过 IPv6 地址连接。</td></tr>
+            <tr><td>中继服务器</td><td>填写中继地址后本机自动上线，主控端可用 9 位 ID 连接。</td></tr>
+            <tr><td>被控画面</td><td>被控期间移除桌面壁纸、启用纹理渲染。</td></tr>
+            <tr><td>软件</td><td>外观（主题、背景图片、语言）、行为（自动暂停不活跃会话、关闭标签页二次确认、开机自启、双栏文件管理）。</td></tr>
+            </tbody>
+        </table>
+
+        <h2 id="security"><span class="step">11</span>安全建议</h2>
+        <ol class="quick-steps">
+            <li><span class="qs-num">1</span><div>尽量使用固定密码或一次性密码，并配合双重认证验证码。</div></li>
+            <li><span class="qs-num">2</span><div>只把端口开放给可信网络，必要时用防火墙限制来源。</div></li>
+            <li><span class="qs-num">3</span><div>中继服务使用域名与有效证书（wss），不要使用自签证书。</div></li>
+            <li><span class="qs-num">4</span><div>网页控制地址带密钥，等同于操作本机的凭证，不要外传。</div></li>
+        </ol>
+
+        <h2 id="trouble"><span class="step">12</span>常见问题</h2>
+        <div class="accordion accordion-flush manual-accordion" id="troubleAcc">
+            <div class="accordion-item">
+                <h3 class="accordion-header">
+                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#tq1">
+                        局域网连不上
+                    </button>
+                </h3>
+                <div id="tq1" class="accordion-collapse collapse" data-bs-parent="#troubleAcc">
+                    <div class="accordion-body">
+                        <ul>
+                            <li>确认对方已开机且正在运行 X远控。</li>
+                            <li>确认两台电脑在同一局域网（同一路由器 / 同一 WiFi），且没有被「AP 隔离」限制互访。</li>
+                            <li>确认被控端端口正确，防火墙允许该端口通过。</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            <div class="accordion-item">
+                <h3 class="accordion-header">
+                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#tq2">
+                        提示密码错误或验证码过期
+                    </button>
+                </h3>
+                <div id="tq2" class="accordion-collapse collapse" data-bs-parent="#troubleAcc">
+                    <div class="accordion-body">
+                        <ul>
+                            <li>确认输入的是被控端当前的密码。</li>
+                            <li>一次性密码与双重认证验证码都会轮换，需使用当前显示的那一个。</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            <div class="accordion-item">
+                <h3 class="accordion-header">
+                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#tq3">
+                        中继显示离线
+                    </button>
+                </h3>
+                <div id="tq3" class="accordion-collapse collapse" data-bs-parent="#troubleAcc">
+                    <div class="accordion-body">
+                        <ul>
+                            <li>检查两端填的中继地址是否一致、中继程序是否在运行。</li>
+                            <li>域名与证书是否有效，反向代理是否正确转发 WebSocket。</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            <div class="accordion-item">
+                <h3 class="accordion-header">
+                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#tq4">
+                        键盘输入中文没反应
+                    </button>
+                </h3>
+                <div id="tq4" class="accordion-collapse collapse" data-bs-parent="#troubleAcc">
+                    <div class="accordion-body">
+                        <ul>
+                            <li>键盘输入走物理扫描码，中文由被控端自己的输入法组词。</li>
+                            <li>先在被控端切换到中文输入法，主控端无需切换。</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            <div class="accordion-item">
+                <h3 class="accordion-header">
+                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#tq5">
+                        下载的文件在哪里
+                    </button>
+                </h3>
+                <div id="tq5" class="accordion-collapse collapse" data-bs-parent="#troubleAcc">
+                    <div class="accordion-body">
+                        <ul>
+                            <li>默认在程序目录的 <code>data/downloads</code>。</li>
+                            <li>下载时也可以手动选择目录。</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            <div class="accordion-item">
+                <h3 class="accordion-header">
+                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#tq6">
+                        连接中断会自动重连吗
+                    </button>
+                </h3>
+                <div id="tq6" class="accordion-collapse collapse" data-bs-parent="#troubleAcc">
+                    <div class="accordion-body">
+                        <ul>
+                            <li>会话意外断开时会自动尝试重连若干次。</li>
+                            <li>被控端主动关闭或权限被拒绝时不会重连。</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <h2>关于</h2>
+        <div class="about-card">
+            <div class="about-avatar"><i class="bi bi-person-heart"></i></div>
+            <div>
+                <div class="about-name">开发者：明灯花月夜</div>
+                <a class="about-link" href="https://mdhyy.cn" target="_blank" rel="noopener">网址：mdhyy.cn</a>
+            </div>
+        </div>
+
+        <div class="footer">X远控 · 使用说明书</div>
+
+    </main>
+</div>
+
+<a class="back-top btn btn-primary" href="#top" id="backTop" title="回到顶部" aria-label="回到顶部">
+    <i class="bi bi-arrow-up"></i>
+</a>
+
+<script src="bootstrap.bundle.min.js"></script>
+<script>
+(function () {
+    var backTop = document.getElementById('backTop');
+    function onScroll() {
+        var y = window.scrollY || document.documentElement.scrollTop || 0;
+        backTop.classList.toggle('show', y > 480);
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+})();
+</script>
+</body>
+</html>

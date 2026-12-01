@@ -8,9 +8,11 @@ mod hevc;
 mod input;
 mod monitors;
 mod protocol;
+mod relay;
 mod settings;
 mod sysstat;
 mod wallpaper;
+mod web;
 mod winapi;
 
 use discovery::{DiscoveryState, Peer};
@@ -44,6 +46,9 @@ struct LocalInfo {
     controlling: bool,
     otp: String,
     auth_mode: String,
+    web_url: String,
+    relay_id: String,
+    relay_state: String,
 }
 
 #[tauri::command]
@@ -81,6 +86,29 @@ async fn save_settings(
         .read()
         .map(|s| s.recent.clone())
         .unwrap_or_default();
+    // 设备编码记忆、文件双栏模式与中继 ID 只由各自命令维护，设置页的旧草稿不能覆盖
+    let (old_allow_web, old_token, old_codecs, old_file_dual, old_relay_id) = state
+        .settings
+        .read()
+        .map(|s| {
+            (
+                s.allow_web,
+                s.web_token.clone(),
+                s.codecs.clone(),
+                s.file_dual,
+                s.relay_id.clone(),
+            )
+        })
+        .unwrap_or((false, String::new(), Default::default(), false, String::new()));
+    next.codecs = old_codecs;
+    next.file_dual = old_file_dual;
+    next.relay_id = old_relay_id;
+    // 网页控制密钥：开启时(重新)生成，客户端传回的值一律忽略
+    next.web_token = if next.allow_web && (!old_allow_web || old_token.is_empty()) {
+        settings::new_web_token()
+    } else {
+        old_token
+    };
     // 开关没变就不碰注册表，避免每次自动保存都起 reg 进程
     let autostart_changed = state
         .settings
@@ -137,21 +165,93 @@ async fn save_settings(
 #[tauri::command]
 fn get_local_info(state: tauri::State<AppState>) -> LocalInfo {
     let s = state.settings.read().unwrap().clone();
+    let ips = settings::local_ipv4();
+    let host_running = state.host_running.load(Ordering::Relaxed);
+    let port = state.running_port.load(Ordering::Relaxed);
+    let web_url = if s.allow_web && host_running && !s.web_token.is_empty() {
+        ips.first()
+            .map(|ip| format!("http://{ip}:{port}/?k={}", s.web_token))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let relay_state = match relay::state() {
+        relay::STATE_CONNECTING => "connecting",
+        relay::STATE_ONLINE => "online",
+        _ => "off",
+    };
     LocalInfo {
         name: settings::machine_name(),
-        ips: settings::local_ipv4(),
+        ips,
         ipv6: if s.ipv6 {
             settings::local_ipv6()
         } else {
             Vec::new()
         },
-        port: state.running_port.load(Ordering::Relaxed),
+        port,
         password: s.password,
-        host_running: state.host_running.load(Ordering::Relaxed),
+        host_running,
         controlling: host::active_sessions() > 0,
         otp: s.otp,
         auth_mode: s.auth_mode,
+        web_url,
+        relay_id: s.relay_id,
+        relay_state: relay_state.to_string(),
     }
+}
+
+/// 记住文件管理上次使用的单双栏模式。
+#[tauri::command]
+fn set_file_dual(app: tauri::AppHandle, state: tauri::State<'_, AppState>, dual: bool) {
+    let mut next = state.settings.read().unwrap().clone();
+    next.file_dual = dual;
+    settings::save(&next);
+    *state.settings.write().unwrap() = next.clone();
+    let _ = app.emit("settings-changed", &next);
+}
+
+/// 记住某台设备最后选择的编码方式，下次连接自动沿用。
+#[tauri::command]
+fn set_device_codec(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    codec: String,
+) {
+    let codec = protocol::normalize_codec(&codec);
+    let mut next = state.settings.read().unwrap().clone();
+    next.codecs.insert(url, codec);
+    settings::save(&next);
+    *state.settings.write().unwrap() = next.clone();
+    let _ = app.emit("settings-changed", &next);
+}
+
+/// 拉取中继上的在线设备名单。
+#[tauri::command]
+async fn relay_devices(state: tauri::State<'_, AppState>) -> Result<Vec<relay::RelayDevice>, String> {
+    let relay = state
+        .settings
+        .read()
+        .map(|s| s.relay.clone())
+        .unwrap_or_default();
+    relay::fetch_devices(&relay).await
+}
+
+/// 主控端地址解析：9 位纯数字视为中继 ID，拼成中继的 /ws/client 地址；其余原样返回。
+#[tauri::command]
+fn resolve_target(state: tauri::State<AppState>, url: String) -> Result<String, String> {
+    let trimmed = url.trim();
+    if relay::is_relay_id(trimmed) {
+        let id: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        let relay = state
+            .settings
+            .read()
+            .map(|s| s.relay.clone())
+            .unwrap_or_default();
+        let base = relay::normalize_relay(&relay).ok_or("未配置中继服务器")?;
+        return Ok(format!("{base}/ws/client?id={id}"));
+    }
+    Ok(url)
 }
 
 #[tauri::command]
@@ -204,6 +304,71 @@ async fn remember_device(
     *state.settings.write().unwrap() = next.clone();
     let _ = app.emit("settings-changed", &next);
     Ok(())
+}
+
+/// 从「连接过的设备」里移除一台。
+#[tauri::command]
+fn forget_device(app: tauri::AppHandle, state: tauri::State<'_, AppState>, url: String) {
+    let mut next = state.settings.read().unwrap().clone();
+    next.recent.retain(|d| d.url != url);
+    settings::save(&next);
+    *state.settings.write().unwrap() = next.clone();
+    let _ = app.emit("settings-changed", &next);
+}
+
+/// 重命名「连接过的设备」的显示名。
+#[tauri::command]
+fn rename_device(app: tauri::AppHandle, state: tauri::State<'_, AppState>, url: String, name: String) {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return;
+    }
+    let mut next = state.settings.read().unwrap().clone();
+    if let Some(d) = next.recent.iter_mut().find(|d| d.url == url) {
+        d.name = name;
+    }
+    settings::save(&next);
+    *state.settings.write().unwrap() = next.clone();
+    let _ = app.emit("settings-changed", &next);
+}
+
+/// 弹出系统文件夹选择框，返回所选目录；取消返回空。
+#[tauri::command]
+async fn pick_folder(title: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || unsafe {
+        // SHBrowseForFolder 要求调用线程已初始化 COM，失败多为已初始化，忽略即可
+        crate::winapi::CoInitializeEx(std::ptr::null_mut(), crate::winapi::COINIT_APARTMENTTHREADED);
+        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut name_buf = [0u16; 260];
+        let mut bi = crate::winapi::BROWSEINFOW {
+            hwndOwner: 0,
+            pidlRoot: std::ptr::null_mut(),
+            pszDisplayName: name_buf.as_mut_ptr(),
+            lpszTitle: title_w.as_ptr(),
+            ulFlags: crate::winapi::BIF_RETURNONLYFSDIRS | crate::winapi::BIF_NEWDIALOGSTYLE,
+            lpfn: None,
+            lParam: 0,
+            iImage: 0,
+        };
+        let pidl = crate::winapi::SHBrowseForFolderW(&mut bi);
+        let mut out = None;
+        if !pidl.is_null() {
+            let mut path_buf = [0u16; 260];
+            if crate::winapi::SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0 {
+                let s = String::from_utf16_lossy(&path_buf);
+                let s = s.trim_end_matches('\0').to_string();
+                if !s.is_empty() {
+                    out = Some(s);
+                }
+            }
+            crate::winapi::CoTaskMemFree(pidl);
+        }
+        crate::winapi::CoUninitialize();
+        out
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -299,6 +464,8 @@ async fn open_tab(
         };
         eprintln!("[session] 追加标签 {id} ({kind}) -> {url}");
         let _ = win.emit("sessions-changed", &list);
+        // 新开的标签（如文件管理 / 终端）直接切换到前台
+        let _ = win.emit("focus-session", id);
         let _ = win.set_focus();
         return Ok(());
     }
@@ -454,6 +621,53 @@ fn open_url(url: String) {
     }
 }
 
+const MANUAL_HTML: &str = include_str!("manual.html");
+const BOOTSTRAP_CSS: &str = include_str!("bootstrap.min.css");
+const BOOTSTRAP_ICONS_CSS: &str = include_str!("bootstrap-icons.min.css");
+const BOOTSTRAP_BUNDLE_JS: &str = include_str!("bootstrap.bundle.min.js");
+const ICONS_WOFF2: &[u8] = include_bytes!("fonts/bootstrap-icons.woff2");
+const MANUAL_MAIN_JPG: &[u8] = include_bytes!("manual_main.jpg");
+const MANUAL_SETTINGS_JPG: &[u8] = include_bytes!("manual_settings.jpg");
+const MANUAL_CONNECT_JPG: &[u8] = include_bytes!("manual_connect.jpg");
+const MANUAL_SCREEN_JPG: &[u8] = include_bytes!("manual_screen.jpg");
+
+#[tauri::command]
+fn open_manual() -> Result<(), String> {
+    let dir = settings::data_dir().join("manual");
+    std::fs::create_dir_all(dir.join("fonts")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("bootstrap.min.css"), BOOTSTRAP_CSS).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("bootstrap-icons.min.css"), BOOTSTRAP_ICONS_CSS)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("bootstrap.bundle.min.js"), BOOTSTRAP_BUNDLE_JS)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("fonts/bootstrap-icons.woff2"), ICONS_WOFF2)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("manual_main.jpg"), MANUAL_MAIN_JPG).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("manual_settings.jpg"), MANUAL_SETTINGS_JPG)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("manual_connect.jpg"), MANUAL_CONNECT_JPG)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("manual_screen.jpg"), MANUAL_SCREEN_JPG).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(dir.join("manual_main.png"));
+    let _ = std::fs::remove_file(dir.join("manual_settings.png"));
+    let index = dir.join("index.html");
+    std::fs::write(&index, MANUAL_HTML).map_err(|e| e.to_string())?;
+    let path = index.to_string_lossy().to_string();
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        winapi::ShellExecuteW(
+            0,
+            op.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        );
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalFileMeta {
@@ -570,6 +784,185 @@ async fn local_collect_tree(path: String) -> Result<LocalTree, String> {
         .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalDrive {
+    path: String,
+    name: String,
+    letter: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalEntry {
+    name: String,
+    dir: bool,
+    size: u64,
+    mtime: u64,
+}
+
+/// 枚举本机盘符（带卷标），供左栏「我的电脑文件」使用。
+#[tauri::command]
+fn local_drives() -> Vec<LocalDrive> {
+    let mut out = Vec::new();
+    unsafe {
+        let mask = crate::winapi::GetLogicalDrives();
+        for i in 0..26u32 {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let letter = (b'A' + i as u8) as char;
+            let root = format!("{letter}:\\");
+            let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut label = [0u16; 64];
+            let mut fs_name = [0u16; 32];
+            let mut serial: u32 = 0;
+            let mut maxlen: u32 = 0;
+            let mut flags: u32 = 0;
+            let ok = crate::winapi::GetVolumeInformationW(
+                wide.as_ptr(),
+                label.as_mut_ptr(),
+                label.len() as u32,
+                &mut serial,
+                &mut maxlen,
+                &mut flags,
+                fs_name.as_mut_ptr(),
+                fs_name.len() as u32,
+            );
+            let name = if ok != 0 {
+                String::from_utf16_lossy(&label).trim_end_matches('\0').to_string()
+            } else {
+                String::new()
+            };
+            let display = if name.is_empty() {
+                format!("本地磁盘 ({letter}:)")
+            } else {
+                format!("{name} ({letter}:)")
+            };
+            out.push(LocalDrive {
+                path: root,
+                name: display,
+                letter: letter.to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// 常用目录（桌面/下载/文档/图片），本机与被控端共用。
+pub(crate) fn user_quick_dirs() -> Vec<(String, String)> {
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    if profile.is_empty() {
+        return Vec::new();
+    }
+    let base = std::path::Path::new(&profile);
+    let candidates: [(&str, Vec<std::path::PathBuf>); 4] = [
+        ("桌面", vec![base.join("Desktop"), base.join("OneDrive").join("Desktop")]),
+        ("下载", vec![base.join("Downloads")]),
+        ("文档", vec![base.join("Documents"), base.join("OneDrive").join("Documents")]),
+        ("图片", vec![base.join("Pictures"), base.join("OneDrive").join("Pictures")]),
+    ];
+    let mut out = Vec::new();
+    for (name, paths) in candidates {
+        if let Some(p) = paths.into_iter().find(|p| p.is_dir()) {
+            out.push((name.to_string(), p.to_string_lossy().to_string()));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn local_quick_dirs() -> Vec<LocalDrive> {
+    user_quick_dirs()
+        .into_iter()
+        .map(|(name, path)| LocalDrive {
+            path,
+            name,
+            letter: String::new(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn local_list(path: String) -> Result<Vec<LocalEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<LocalEntry>, String> {
+        let entries = std::fs::read_dir(&path).map_err(|e| e.to_string())?;
+        let mut items = Vec::new();
+        for ent in entries.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            let meta = match ent.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let dir = meta.is_dir();
+            let size = if dir { 0 } else { meta.len() };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            items.push(LocalEntry { name, dir, size, mtime });
+        }
+        items.sort_by(|a, b| {
+            b.dir.cmp(&a.dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(items)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn local_mkdir(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn local_delete(paths: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut errs = String::new();
+        for p in &paths {
+            let r = match std::fs::symlink_metadata(p) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+                _ => std::fs::remove_file(p),
+            };
+            if let Err(e) = r {
+                if !errs.is_empty() {
+                    errs.push('\n');
+                }
+                errs.push_str(&format!("{p}: {e}"));
+            }
+        }
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(errs)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn local_rename(path: String, name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = std::path::Path::new(&path);
+        let dst = match src.parent() {
+            Some(p) => p.join(&name),
+            None => std::path::PathBuf::from(&name),
+        };
+        std::fs::rename(src, dst).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn parse_ws_addr(url: &str) -> Option<(String, u16)> {
     let u = url.trim();
     let (rest, default_port) = if let Some(r) = u.strip_prefix("ws://") {
@@ -616,8 +1009,11 @@ async fn probe_devices(urls: Vec<String>) -> Vec<bool> {
 
 /// 下载文件落在程序目录 data/downloads，重名自动加序号。
 #[tauri::command]
-fn fs_download_begin(name: String) -> Result<String, String> {
-    let dir = settings::data_dir().join("downloads");
+fn fs_download_begin(name: String, dir: Option<String>) -> Result<String, String> {
+    let dir = match dir {
+        Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
+        _ => settings::data_dir().join("downloads"),
+    };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let safe = std::path::Path::new(&name)
         .file_name()
@@ -651,8 +1047,11 @@ fn fs_download_begin(name: String) -> Result<String, String> {
 
 /// 下载整个文件夹：在 data/downloads 下建唯一目录并返回其绝对路径。
 #[tauri::command]
-fn fs_download_dir_begin(name: String) -> Result<String, String> {
-    let dir = settings::data_dir().join("downloads");
+fn fs_download_dir_begin(name: String, dir: Option<String>) -> Result<String, String> {
+    let dir = match dir {
+        Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
+        _ => settings::data_dir().join("downloads"),
+    };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let safe = name.trim().trim_end_matches([':', '\\', '/']).trim();
     let safe = if safe.is_empty() { "folder" } else { safe };
@@ -718,7 +1117,10 @@ async fn fs_download_chunk(path: String, data: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn fs_download_end(path: String) {
+fn fs_download_end(path: String, reveal: Option<bool>) {
+    if !reveal.unwrap_or(true) {
+        return;
+    }
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("explorer")
         .arg(format!("/select,{path}"))
@@ -835,14 +1237,23 @@ pub fn run() {
             remove_session,
             rename_session,
             remember_device,
+            relay_devices,
+            resolve_target,
             reply_connection,
             read_clipboard_text,
             write_clipboard_text,
             clipboard_files,
             open_url,
+            open_manual,
             local_file_meta,
             local_read_chunk,
             local_collect_tree,
+            local_drives,
+            local_quick_dirs,
+            local_list,
+            local_mkdir,
+            local_delete,
+            local_rename,
             probe_devices,
             fs_download_begin,
             fs_download_dir_begin,
@@ -850,6 +1261,11 @@ pub fn run() {
             fs_download_chunk,
             fs_download_end,
             system_stats,
+            set_device_codec,
+            set_file_dual,
+            forget_device,
+            rename_device,
+            pick_folder,
             hide_to_tray,
             quit_app
         ])
@@ -865,6 +1281,7 @@ pub fn run() {
 
             discovery::start_responder(d_setup.clone());
             host::cleanup_paste_dirs();
+            relay::start(app.handle().clone(), s_setup.clone());
 
             let (tx, rx) = tokio::sync::oneshot::channel();
             {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { LocalInfo, Peer, RecentDevice } from "../lib/types";
+import type { LocalInfo, Peer, RecentDevice, RelayDevice } from "../lib/types";
 import { useApp } from "../lib/app-context";
 
 type MenuState = { x: number; y: number; peer: Peer } | null;
@@ -77,6 +77,11 @@ function shortenIpv6(ip: string): string {
   const groups = ip.split(":");
   if (groups.length <= 4) return ip;
   return `${groups.slice(0, 2).join(":")}…${groups.slice(-2).join(":")}`;
+}
+
+/** 9 位纯数字（可夹空格）即中继设备 ID。 */
+function isRelayId(s: string): boolean {
+  return /^\d{9}$/.test(s.replace(/\s/g, ""));
 }
 
 function EyeIcon() {
@@ -175,6 +180,13 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
   const [copied, setCopied] = useState("");
   // 本机密码默认隐藏，点小眼睛切换
   const [showPw, setShowPw] = useState(false);
+  const [renameDev, setRenameDev] = useState<{ url: string; value: string } | null>(null);
+  const [delDev, setDelDev] = useState<RecentDevice | null>(null);
+  // 局域网 / 中继 两种设备视图
+  const [peerView, setPeerView] = useState<"lan" | "relay">("lan");
+  const [relayDevs, setRelayDevs] = useState<RelayDevice[]>([]);
+  const [relayLoading, setRelayLoading] = useState(false);
+  const [relayErr, setRelayErr] = useState<string | null>(null);
 
   const recent = settings?.recent ?? [];
   const recentUrls = recent.map((d) => d.url).join("|");
@@ -185,7 +197,9 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
   useEffect(() => {
     let alive = true;
     async function probe() {
-      const urls = recentUrls ? recentUrls.split("|") : [];
+      const urls = recentUrls
+        ? recentUrls.split("|").filter((u) => !isRelayId(u))
+        : [];
       if (!urls.length) {
         setOnline({});
         return;
@@ -246,6 +260,32 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
     runScan();
   }, [runScan]);
 
+  // 中继设备视图：切过去拉一次，之后每 10 秒刷新
+  const runRelay = useCallback(async () => {
+    if (!settings?.relay?.trim()) {
+      setRelayDevs([]);
+      setRelayErr(null);
+      return;
+    }
+    setRelayLoading(true);
+    try {
+      setRelayDevs(await invoke<RelayDevice[]>("relay_devices"));
+      setRelayErr(null);
+    } catch (e) {
+      setRelayDevs([]);
+      setRelayErr(String(e));
+    } finally {
+      setRelayLoading(false);
+    }
+  }, [settings?.relay]);
+
+  useEffect(() => {
+    if (peerView !== "relay") return;
+    void runRelay();
+    const timer = window.setInterval(() => void runRelay(), 10000);
+    return () => window.clearInterval(timer);
+  }, [peerView, runRelay]);
+
   useEffect(() => {
     invoke<LocalInfo>("get_local_info").then(setLocal).catch(console.error);
     const un = listen("settings-changed", () => {
@@ -254,9 +294,13 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
     const un2 = listen("host-state-changed", () => {
       invoke<LocalInfo>("get_local_info").then(setLocal).catch(console.error);
     });
+    const un3 = listen("relay-state-changed", () => {
+      invoke<LocalInfo>("get_local_info").then(setLocal).catch(console.error);
+    });
     return () => {
       un.then((f) => f());
       un2.then((f) => f());
+      un3.then((f) => f());
     };
   }, []);
 
@@ -311,6 +355,7 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
         password: d.password,
         label: d.name || d.url,
         name: local?.name ?? "",
+        askPassword: isRelayId(d.url),
       });
     } catch (e) {
       console.error(e);
@@ -332,6 +377,20 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
   }
 
   function connectFiles() {
+    const raw = addr.trim();
+    if (isRelayId(raw)) {
+      if (!settings?.relay?.trim()) {
+        setErr(t("未配置中继服务器"));
+        return;
+      }
+      const id = raw.replace(/\s/g, "");
+      setErr(null);
+      setAddr(id);
+      saveLast(id, port);
+      const known = recent.find((d) => d.url === id);
+      openFiles(id, known?.password ?? "", known?.name || id, true);
+      return;
+    }
     const res = parseTarget(addr, port);
     if ("error" in res) {
       setErr(t(res.error === "addr" ? "地址无效" : "端口无效"));
@@ -346,6 +405,20 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
   }
 
   function connectManual() {
+    const raw = addr.trim();
+    if (isRelayId(raw)) {
+      if (!settings?.relay?.trim()) {
+        setErr(t("未配置中继服务器"));
+        return;
+      }
+      const id = raw.replace(/\s/g, "");
+      setErr(null);
+      setAddr(id);
+      saveLast(id, port);
+      const known = recent.find((d) => d.url === id);
+      openSession(id, known?.password ?? "", known?.name || id, true);
+      return;
+    }
     const res = parseTarget(addr, port);
     if ("error" in res) {
       setErr(t(res.error === "addr" ? "地址无效" : "端口无效"));
@@ -375,9 +448,25 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
       setAddr(hp.host);
       setPort(hp.port);
       saveLast(hp.host, hp.port);
+    } else if (isRelayId(d.url)) {
+      setAddr(d.url);
+      saveLast(d.url, port);
     }
     setErr(null);
-    openSession(d.url, d.password, d.name || d.url);
+    openSession(d.url, d.password, d.name || d.url, isRelayId(d.url));
+  }
+
+  function connectRelay(d: RelayDevice) {
+    if (!settings?.relay?.trim()) {
+      setErr(t("未配置中继服务器"));
+      return;
+    }
+    setErr(null);
+    openSession(d.id, "", d.name || d.id, true);
+  }
+
+  function relayToRecent(d: RelayDevice): RecentDevice {
+    return { url: d.id, name: d.name, password: "", last: 0, platform: d.os };
   }
 
   return (
@@ -471,38 +560,112 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
                 {settings?.twoFactor ? code || "—" : t("未启用")}
               </span>
             </div>
+            {settings?.relay?.trim() && local?.relayId && (
+              <div className="row">
+                <span className="row-label">{t("中继 ID")}</span>
+                <span
+                  className="row-value copyable"
+                  title={`${t("复制")}：${local.relayId}`}
+                  onClick={() => copyIp(local.relayId)}
+                >
+                  <span
+                    className={"device-dot " + (local.relayState === "online" ? "on" : "idle")}
+                    style={{ marginRight: 6 }}
+                  />
+                  {copied === local.relayId ? t("已复制") : local.relayId}
+                </span>
+              </div>
+            )}
+            {local?.webUrl && (
+              <div className="row">
+                <span className="row-label">{t("网页控制地址")}</span>
+                <span
+                  className="row-value copyable"
+                  title={`${t("复制")}：${local.webUrl}`}
+                  onClick={() => copyIp(local.webUrl)}
+                >
+                  {copied === local.webUrl ? t("已复制") : local.webUrl}
+                </span>
+              </div>
+            )}
           </div>
         </section>
 
         <section className="card">
           <div className="card-head">
             <h2>{t("局域网设备")}</h2>
-            <button className="btn ghost" onClick={runScan} disabled={scanning}>
-              {scanning ? t("扫描中") : t("刷新")}
+            <div className="seg" style={{ flex: "none", width: 128 }}>
+              <button
+                className={"seg-item" + (peerView === "lan" ? " active" : "")}
+                onClick={() => setPeerView("lan")}
+              >
+                {t("局域网")}
+              </button>
+              <button
+                className={"seg-item" + (peerView === "relay" ? " active" : "")}
+                onClick={() => setPeerView("relay")}
+              >
+                {t("中继")}
+              </button>
+            </div>
+            <button
+              className="btn ghost"
+              onClick={peerView === "relay" ? runRelay : runScan}
+              disabled={peerView === "relay" ? relayLoading : scanning}
+            >
+              {(peerView === "relay" ? relayLoading : scanning) ? t("扫描中") : t("刷新")}
             </button>
           </div>
-          <ul className="peers">
-            {peers.length === 0 && <li className="peer empty">—</li>}
-            {peers.map((p) => (
-              <li
-                key={p.ip + ":" + p.port}
-                className="peer"
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setMenu({ x: e.clientX, y: e.clientY, peer: p });
-                }}
-              >
-                <DeviceIcon os={p.os} />
-                <div className="peer-info">
-                  <span className="peer-name">{p.name}</span>
-                  <span className="peer-addr">
-                    {p.ip}:{p.port}
-                  </span>
-                </div>
-                <span className="peer-lock">{p.locked ? t("有密码") : t("开放")}</span>
-              </li>
-            ))}
-          </ul>
+          {peerView === "lan" ? (
+            <ul className="peers">
+              {peers.length === 0 && <li className="peer empty">—</li>}
+              {peers.map((p) => (
+                <li
+                  key={p.ip + ":" + p.port}
+                  className="peer"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu({ x: e.clientX, y: e.clientY, peer: p });
+                  }}
+                >
+                  <DeviceIcon os={p.os} />
+                  <div className="peer-info">
+                    <span className="peer-name">{p.name}</span>
+                    <span className="peer-addr">
+                      {p.ip}:{p.port}
+                    </span>
+                  </div>
+                  <span className="peer-lock">{p.locked ? t("有密码") : t("开放")}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <>
+              {relayErr && <div className="hint warn">{relayErr}</div>}
+              <ul className="peers">
+                {relayDevs.length === 0 && <li className="peer empty">—</li>}
+                {relayDevs.map((d) => (
+                  <li
+                    key={d.id}
+                    className="peer"
+                    onClick={() => connectRelay(d)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenu(null);
+                      setDeviceMenu({ x: e.clientX, y: e.clientY, device: relayToRecent(d) });
+                    }}
+                  >
+                    <DeviceIcon os={d.os} />
+                    <div className="peer-info">
+                      <span className="peer-name">{d.name || d.id}</span>
+                      <span className="peer-addr">{d.id}</span>
+                    </div>
+                    <span className="peer-lock">{t("在线")}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </section>
       </div>
 
@@ -554,7 +717,11 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
               {recent.map((d) => {
                 const hp = urlToHostPort(d.url);
                 const full = hp ? `${hp.host}:${hp.port}` : d.url;
-                const shown = hp ? `${shortenIpv6(hp.host)}:${hp.port}` : d.url;
+                const shown = hp
+                  ? `${shortenIpv6(hp.host)}:${hp.port}`
+                  : isRelayId(d.url)
+                    ? `${t("中继")} ${d.url}`
+                    : d.url;
                 return (
                   <button
                     type="button"
@@ -594,7 +761,7 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
           className="context-menu"
           style={{
             left: Math.min(deviceMenu.x, window.innerWidth - 150),
-            top: Math.min(deviceMenu.y, window.innerHeight - 130),
+            top: Math.min(deviceMenu.y, window.innerHeight - 200),
           }}
         >
           <button
@@ -612,7 +779,7 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
             onClick={() => {
               const d = deviceMenu.device;
               setDeviceMenu(null);
-              openFiles(d.url, d.password, d.name || d.url);
+              openFiles(d.url, d.password, d.name || d.url, isRelayId(d.url));
             }}
           >
             {t("文件管理")}
@@ -626,6 +793,26 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
             }}
           >
             {t("终端")}
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              const d = deviceMenu.device;
+              setDeviceMenu(null);
+              setRenameDev({ url: d.url, value: d.name });
+            }}
+          >
+            {t("重命名")}
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              const d = deviceMenu.device;
+              setDeviceMenu(null);
+              setDelDev(d);
+            }}
+          >
+            {t("删除")}
           </button>
         </div>
       )}
@@ -651,6 +838,72 @@ export default function ConnectionPage({ code }: { code?: string | null }) {
           >
             {t("文件管理")}
           </button>
+        </div>
+      )}
+
+      {renameDev && (
+        <div className="modal-mask">
+          <div className="modal">
+            <h3>{t("重命名")}</h3>
+            <input
+              className="fm-dialog-input"
+              autoFocus
+              value={renameDev.value}
+              onChange={(e) => setRenameDev({ ...renameDev, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  const v = renameDev.value.trim();
+                  if (!v) return;
+                  const dv = renameDev;
+                  setRenameDev(null);
+                  invoke("rename_device", { url: dv.url, name: v }).catch(console.error);
+                } else if (e.key === "Escape") {
+                  setRenameDev(null);
+                }
+              }}
+            />
+            <div className="modal-actions">
+              <button className="btn" onClick={() => setRenameDev(null)}>
+                {t("取消")}
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => {
+                  const v = renameDev.value.trim();
+                  if (!v) return;
+                  const dv = renameDev;
+                  setRenameDev(null);
+                  invoke("rename_device", { url: dv.url, name: v }).catch(console.error);
+                }}
+              >
+                {t("确认")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {delDev && (
+        <div className="modal-mask">
+          <div className="modal">
+            <h3>{t("删除")}</h3>
+            <div className="hint">{delDev.name || delDev.url}</div>
+            <div className="modal-actions">
+              <button className="btn" onClick={() => setDelDev(null)}>
+                {t("取消")}
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => {
+                  const url = delDev.url;
+                  setDelDev(null);
+                  invoke("forget_device", { url }).catch(console.error);
+                }}
+              >
+                {t("确认")}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
