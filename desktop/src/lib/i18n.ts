@@ -154,6 +154,34 @@ const EN: Record<string, string> = {
   主: "Primary",
 
   连接中: "Connecting",
+  正在连接: "Connecting",
+  "正在与被控端建立连接，请稍候。": "Establishing connection to the host, please wait.",
+  输入连接密码: "Enter Connection Password",
+  "该设备设置了连接密码，请输入后继续。": "This device is protected by a password.",
+  等待对方确认: "Waiting for Approval",
+  "连接请求已发送，请在被控端点击接受。": "Request sent. Accept it on the host device.",
+  验证码校验: "Two-factor Verification",
+  "被控端已显示 6 位验证码，输入以继续连接。":
+    "Enter the 6-digit code shown on the host device.",
+  "会话已暂停以节省资源，点击任意位置恢复连接。":
+    "Paused to save resources. Click anywhere to reconnect.",
+  无法连接到设备: "Cannot Reach Device",
+  "请确认设备已开机并运行 X远控，两台设备在同一局域网，被控端端口正确（默认 41050），且防火墙未拦截。":
+    "Make sure the device is on and running XRemote, both devices are on the same LAN, the host port is correct (default 41050), and the firewall is not blocking it.",
+  "与设备的连接已中断，可能是网络波动或被控端关闭了会话。":
+    "The connection was interrupted — the network may be unstable or the host ended the session.",
+  对方拒绝了连接: "Connection Declined",
+  "被控端操作者拒绝了本次连接请求。": "The operator on the host declined this request.",
+  连接握手失败: "Handshake Failed",
+  "与被控端协议不匹配，请确认双方使用同一版本的 X远控。":
+    "Protocol mismatch. Make sure both devices run the same XRemote version.",
+  连接密码错误: "Wrong Password",
+  "密码不正确，请确认后重新输入被控端的连接密码。":
+    "The password is incorrect. Enter the host's password again.",
+  "验证码不正确或已过期，请重新输入。": "The code is wrong or expired. Try again.",
+  "请检查设备地址格式，例如 192.168.1.10。":
+    "Check the address format, e.g. 192.168.1.10.",
+  "发生了未知错误，请稍后重试。": "Something went wrong. Please try again.",
   等待被控端确认: "Waiting for approval",
   连接失败: "Connection failed",
   连接已断开: "Disconnected",

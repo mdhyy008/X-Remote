@@ -26,6 +26,103 @@ function joinPath(dir: string, name: string) {
   return /[\\/]$/.test(dir) ? dir + name : dir + "\\" + name;
 }
 
+type GateIconName = "link" | "lock" | "wait" | "shield" | "warn" | "power" | "pause";
+
+function GateIcon({ name }: { name: GateIconName }) {
+  const base = {
+    width: 26,
+    height: 26,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.7,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+  };
+  switch (name) {
+    case "lock":
+      return (
+        <svg {...base}>
+          <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+          <path d="M8 10.5V7a4 4 0 0 1 8 0v3.5" />
+        </svg>
+      );
+    case "wait":
+      return (
+        <svg {...base}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7.5V12l3 2" />
+        </svg>
+      );
+    case "shield":
+      return (
+        <svg {...base}>
+          <path d="M12 3.5 19 6v5.5c0 4.4-3 7.4-7 9-4-1.6-7-4.6-7-9V6l7-2.5Z" />
+          <path d="m9.2 11.8 2 2 3.6-3.8" />
+        </svg>
+      );
+    case "warn":
+      return (
+        <svg {...base}>
+          <path d="M12 4.5 21 20H3L12 4.5Z" />
+          <path d="M12 10.5v4" />
+          <path d="M12 17.4h.01" />
+        </svg>
+      );
+    case "power":
+      return (
+        <svg {...base}>
+          <path d="M12 3.5v8" />
+          <path d="M6.8 6.6a8 8 0 1 0 10.4 0" />
+        </svg>
+      );
+    case "pause":
+      return (
+        <svg {...base}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M10.2 9v6M13.8 9v6" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...base}>
+          <path d="M10.2 13.8a4.2 4.2 0 0 0 5.9 0l2.6-2.6a4.2 4.2 0 0 0-5.9-5.9l-1.4 1.4" />
+          <path d="M13.8 10.2a4.2 4.2 0 0 0-5.9 0l-2.6 2.6a4.2 4.2 0 0 0 5.9 5.9l1.4-1.4" />
+        </svg>
+      );
+  }
+}
+
+// 把服务端/浏览器给出的原始错误翻译成标题 + 说明
+function describeError(msg: string): { title: string; detail: string } {
+  if (/密码/.test(msg)) {
+    return {
+      title: "连接密码错误",
+      detail: "密码不正确，请确认后重新输入被控端的连接密码。",
+    };
+  }
+  if (/验证码/.test(msg)) {
+    return {
+      title: "验证码错误",
+      detail: "验证码不正确或已过期，请重新输入。",
+    };
+  }
+  if (/拒绝/.test(msg)) {
+    return { title: "对方拒绝了连接", detail: "被控端操作者拒绝了本次连接请求。" };
+  }
+  if (/握手/.test(msg)) {
+    return {
+      title: "连接握手失败",
+      detail: "与被控端协议不匹配，请确认双方使用同一版本的 X远控。",
+    };
+  }
+  if (/地址无效/.test(msg)) {
+    return { title: "地址无效", detail: "请检查设备地址格式，例如 192.168.1.10。" };
+  }
+  if (msg) return { title: "连接失败", detail: msg };
+  return { title: "连接失败", detail: "发生了未知错误，请稍后重试。" };
+}
+
 export interface SessionHandle {
   setPreset: (p: string) => void;
   selectMonitor: (id: number) => void;
@@ -105,13 +202,14 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   blockedRef.current = !!blocked || fsMenuOpen;
 
   // 文件粘贴：暂存目录应答、上传完成等待、防重入
-  const pasteBusyRef = useRef(false);
-  const pasteSuppressVRef = useRef(false);
+  const pasteBusyRef = useRef(false);  const pasteSuppressVRef = useRef(false);
   const pasteSeqRef = useRef(1);
   const pasteDirResolveRef = useRef<
     ((r: { ok: boolean; path: string; message: string }) => void) | null
   >(null);
   const pasteDoneRef = useRef<Map<number, (ok: boolean, message: string) => void>>(new Map());
+  // 本次连接是否成功握手过：区分「连不上」和「连上后断开」
+  const connectedOnceRef = useRef(false);
 
   // 弹窗/菜单盖上来时把手上的按键放掉，避免被控端卡住
   useEffect(() => {
@@ -279,11 +377,13 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   useEffect(() => {
     function connect() {
       clientRef.current?.close();
+      connectedOnceRef.current = false;
       setStatus("connecting");
       setErrMsg("");
       setCode("");
       const client = new RemoteClient(target.url, passwordRef.current, target.name ?? "", {
         onWelcome: (w) => {
+          connectedOnceRef.current = true;
           welcomeRef.current = w;
           // 连上之后标签名改用被控设备名
           if (w.name) {
@@ -747,6 +847,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   }
 
   const passwordError = status === "error" && /密码|password/i.test(errMsg);
+  const errInfo = describeError(errMsg);
+  const gateDevice = target.name || target.label;
 
   useImperativeHandle(ref, () => ({
     setPreset: choosePreset,
@@ -785,11 +887,16 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
           onContextMenu={(e) => e.preventDefault()}
         />
         {status === "password" && (
-          <div className="overlay">
-            <div className="overlay-msg">{t("请输入被控端密码")}</div>
-            <div className="code-row">
+          <div className="stage-gate">
+            <div className="gate-panel">
+              <div className="gate-icon">
+                <GateIcon name="lock" />
+              </div>
+              <div className="gate-title">{t("输入连接密码")}</div>
+              <div className="gate-sub">{t("该设备设置了连接密码，请输入后继续。")}</div>
+              <div className="gate-device">{gateDevice}</div>
               <input
-                className="pw-input"
+                className="gate-input"
                 type="password"
                 autoFocus
                 value={pwInput}
@@ -799,30 +906,61 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
                   if (e.key === "Enter") submitGate();
                 }}
               />
-              <button className="btn primary" onClick={submitGate}>
-                {t("连接")}
-              </button>
-              <button className="btn" onClick={onClose}>
-                {t("取消")}
-              </button>
+              <div className="gate-actions">
+                <button className="btn primary" onClick={submitGate}>
+                  {t("连接")}
+                </button>
+                <button className="btn" onClick={onClose}>
+                  {t("取消")}
+                </button>
+              </div>
             </div>
           </div>
         )}
-        {status === "connecting" && <div className="overlay">{t("连接中")}</div>}
+        {status === "connecting" && (
+          <div className="stage-gate">
+            <div className="gate-panel">
+              <div className="gate-icon">
+                <span className="gate-spinner" />
+              </div>
+              <div className="gate-title">{t("正在连接")}</div>
+              <div className="gate-sub">{t("正在与被控端建立连接，请稍候。")}</div>
+              <div className="gate-device">{gateDevice}</div>
+              <div className="gate-actions">
+                <button className="btn" onClick={onClose}>
+                  {t("取消")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {status === "waiting" && (
-          <div className="overlay">
-            <div className="overlay-msg">{t("等待被控端确认")}</div>
-            <button className="btn" onClick={onClose}>
-              {t("返回")}
-            </button>
+          <div className="stage-gate">
+            <div className="gate-panel">
+              <div className="gate-icon">
+                <GateIcon name="wait" />
+              </div>
+              <div className="gate-title">{t("等待对方确认")}</div>
+              <div className="gate-sub">{t("连接请求已发送，请在被控端点击接受。")}</div>
+              <div className="gate-device">{gateDevice}</div>
+              <div className="gate-actions">
+                <button className="btn" onClick={onClose}>
+                  {t("取消")}
+                </button>
+              </div>
+            </div>
           </div>
         )}
         {status === "verify" && (
-          <div className="overlay">
-            <div className="overlay-msg">{t("输入验证码")}</div>
-            <div className="code-row">
+          <div className="stage-gate">
+            <div className="gate-panel">
+              <div className="gate-icon">
+                <GateIcon name="shield" />
+              </div>
+              <div className="gate-title">{t("验证码校验")}</div>
+              <div className="gate-sub">{t("被控端已显示 6 位验证码，输入以继续连接。")}</div>
               <input
-                className="code-input"
+                className="gate-input code"
                 inputMode="numeric"
                 maxLength={6}
                 autoFocus
@@ -832,50 +970,89 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
                   if (e.key === "Enter") submitCode();
                 }}
               />
-              <button className="btn primary" onClick={submitCode}>
-                {t("确认")}
-              </button>
+              <div className="gate-actions">
+                <button className="btn primary" onClick={submitCode}>
+                  {t("确认")}
+                </button>
+                <button className="btn" onClick={onClose}>
+                  {t("取消")}
+                </button>
+              </div>
             </div>
           </div>
         )}
         {status === "paused" && (
-          <div className="overlay clickable" onClick={() => connectRef.current()}>
-            <div className="overlay-msg">{t("已暂停")}</div>
-            <div className="hint">{t("点击恢复")}</div>
+          <div className="stage-gate clickable" onClick={() => connectRef.current()}>
+            <div className="gate-panel">
+              <div className="gate-icon">
+                <GateIcon name="pause" />
+              </div>
+              <div className="gate-title">{t("已暂停")}</div>
+              <div className="gate-sub">{t("会话已暂停以节省资源，点击任意位置恢复连接。")}</div>
+            </div>
           </div>
         )}
         {status === "error" && (
-          <div className="overlay">
-            <div className="overlay-msg">{errMsg || t("连接失败")}</div>
-            {passwordError && (
-              <div className="code-row">
+          <div className="stage-gate">
+            <div className="gate-panel">
+              <div className="gate-icon warn">
+                <GateIcon name="warn" />
+              </div>
+              <div className="gate-title">{t(errInfo.title)}</div>
+              <div className="gate-sub">{t(errInfo.detail)}</div>
+              {passwordError && (
                 <input
-                  className="pw-input"
-                  type="text"
+                  className="gate-input"
+                  type="password"
                   autoFocus
                   value={pwInput}
-                  placeholder={t("被控端密码，无密码可留空")}
+                  placeholder={t("输入连接密码")}
                   onChange={(e) => setPwInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") retryPassword();
                   }}
                 />
-                <button className="btn primary" onClick={retryPassword}>
+              )}
+              <div className="gate-actions">
+                <button
+                  className="btn primary"
+                  onClick={passwordError ? retryPassword : () => connectRef.current()}
+                >
                   {t("重新连接")}
                 </button>
+                <button className="btn" onClick={onClose}>
+                  {t("返回")}
+                </button>
               </div>
-            )}
-            <button className="btn" onClick={onClose}>
-              {t("返回")}
-            </button>
+            </div>
           </div>
         )}
         {status === "closed" && (
-          <div className="overlay">
-            <div className="overlay-msg">{t("连接已断开")}</div>
-            <button className="btn" onClick={onClose}>
-              {t("返回")}
-            </button>
+          <div className="stage-gate">
+            <div className="gate-panel">
+              <div className={"gate-icon" + (connectedOnceRef.current ? "" : " warn")}>
+                <GateIcon name={connectedOnceRef.current ? "power" : "warn"} />
+              </div>
+              <div className="gate-title">
+                {t(connectedOnceRef.current ? "连接已断开" : "无法连接到设备")}
+              </div>
+              <div className="gate-sub">
+                {t(
+                  connectedOnceRef.current
+                    ? "与设备的连接已中断，可能是网络波动或被控端关闭了会话。"
+                    : "请确认设备已开机并运行 X远控，两台设备在同一局域网，被控端端口正确（默认 41050），且防火墙未拦截。"
+                )}
+              </div>
+              <div className="gate-device">{gateDevice}</div>
+              <div className="gate-actions">
+                <button className="btn primary" onClick={() => connectRef.current()}>
+                  {t("重新连接")}
+                </button>
+                <button className="btn" onClick={onClose}>
+                  {t("返回")}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
