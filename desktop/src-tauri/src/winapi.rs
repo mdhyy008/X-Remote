@@ -209,6 +209,14 @@ pub const GMEM_MOVEABLE: u32 = 0x0002;
 #[link(name = "shell32")]
 extern "system" {
     pub fn DragQueryFileW(hdrop: HANDLE, ifile: u32, lpszfile: *mut u16, cch: u32) -> u32;
+    pub fn ShellExecuteW(
+        hwnd: HWND,
+        lpOperation: *const u16,
+        lpFile: *const u16,
+        lpParameters: *const u16,
+        lpDirectory: *const u16,
+        nShowCmd: i32,
+    ) -> isize;
 }
 
 #[link(name = "user32")]

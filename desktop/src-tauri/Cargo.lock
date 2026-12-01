@@ -4536,7 +4536,7 @@ dependencies = [
 
 [[package]]
 name = "xremote"
-version = "0.2.51"
+version = "0.2.53"
 dependencies = [
  "base64 0.22.1",
  "bytes",

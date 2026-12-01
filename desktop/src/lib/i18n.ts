@@ -130,8 +130,8 @@ const EN: Record<string, string> = {
 
   关于: "About",
   开发者: "Developer",
-  官网: "Website",
   开源地址: "Source",
+  发布地址: "Releases",
   开发初衷: "Why",
   版本: "Version",
   "市面上的远控软件大多要注册登录、限速、塞广告。做 X远控 只是想给局域网里的设备留一条干净直接的路：装好即用，简单、稳定、不打扰。":

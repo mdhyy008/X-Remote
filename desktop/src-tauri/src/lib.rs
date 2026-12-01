@@ -431,6 +431,25 @@ fn clipboard_files() -> Vec<String> {
     crate::clipboard::get_files()
 }
 
+#[tauri::command]
+fn open_url(url: String) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        winapi::ShellExecuteW(
+            0,
+            op.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        );
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalFileMeta {
@@ -811,6 +830,7 @@ pub fn run() {
             read_clipboard_text,
             write_clipboard_text,
             clipboard_files,
+            open_url,
             local_file_meta,
             local_read_chunk,
             local_collect_tree,

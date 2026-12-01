@@ -28,15 +28,27 @@ function Row({
   label,
   value,
   multiline,
+  href,
 }: {
   label: string;
   value: string;
   multiline?: boolean;
+  href?: string;
 }) {
   return (
     <div className={"row" + (multiline ? " multiline" : "")}>
       <span className="row-label">{label}</span>
-      <span className="row-value">{value || "—"}</span>
+      {href ? (
+        <button
+          className="row-value link"
+          title={href}
+          onClick={() => invoke("open_url", { url: href }).catch(console.error)}
+        >
+          {value || href}
+        </button>
+      ) : (
+        <span className="row-value">{value || "—"}</span>
+      )}
     </div>
   );
 }
@@ -445,8 +457,16 @@ export default function SettingsPage() {
         <h2>{t("关于")}</h2>
         <div className="rows">
           <Row label={t("开发者")} value="明灯花月夜" />
-          <Row label={t("官网")} value="mdhyy.cn" />
-          <Row label={t("开源地址")} value="github.com/mdhyy008/X-Remote" />
+          <Row
+            label={t("开源地址")}
+            value="github.com/mdhyy008/X-Remote"
+            href="https://github.com/mdhyy008/X-Remote"
+          />
+          <Row
+            label={t("发布地址")}
+            value="github.com/mdhyy008/X-Remote/releases"
+            href="https://github.com/mdhyy008/X-Remote/releases"
+          />
           <Row
             label={t("开发初衷")}
             multiline
