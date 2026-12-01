@@ -1,6 +1,6 @@
 [package]
 name = "xremote"
-version = "0.2.55"
+version = "0.2.56"
 description = "X远控 - 内网远控"
 edition = "2021"
 rust-version = "1.77"
