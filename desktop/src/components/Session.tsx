@@ -210,6 +210,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const pasteDoneRef = useRef<Map<number, (ok: boolean, message: string) => void>>(new Map());
   // 本次连接是否成功握手过：区分「连不上」和「连上后断开」
   const connectedOnceRef = useRef(false);
+  // 连接超时计时器：10 秒内未建立连接则判定为无法连接
+  const connectTimerRef = useRef<number | null>(null);
 
   // 弹窗/菜单盖上来时把手上的按键放掉，避免被控端卡住
   useEffect(() => {
@@ -377,12 +379,23 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   useEffect(() => {
     function connect() {
       clientRef.current?.close();
+      if (connectTimerRef.current) {
+        window.clearTimeout(connectTimerRef.current);
+        connectTimerRef.current = null;
+      }
+      const clearTimer = () => {
+        if (connectTimerRef.current) {
+          window.clearTimeout(connectTimerRef.current);
+          connectTimerRef.current = null;
+        }
+      };
       connectedOnceRef.current = false;
       setStatus("connecting");
       setErrMsg("");
       setCode("");
       const client = new RemoteClient(target.url, passwordRef.current, target.name ?? "", {
         onWelcome: (w) => {
+          clearTimer();
           connectedOnceRef.current = true;
           welcomeRef.current = w;
           // 连上之后标签名改用被控设备名
@@ -406,13 +419,21 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
           client.setPreset("hd");
           setStatus("connected");
         },
-        onWaiting: () => setStatus("waiting"),
-        onNeedCode: () => setStatus("verify"),
+        onWaiting: () => {
+          clearTimer();
+          setStatus("waiting");
+        },
+        onNeedCode: () => {
+          clearTimer();
+          setStatus("verify");
+        },
         onError: (message) => {
+          clearTimer();
           setErrMsg(message);
           setStatus("error");
         },
         onClose: () => {
+          clearTimer();
           setStatus((s) => (s === "error" || s === "verify" ? s : "closed"));
         },
         onFrame: (buf) => {
@@ -449,11 +470,22 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
       });
       clientRef.current = client;
       client.connect();
+      // 10 秒内未建立连接则判定为无法连接
+      connectTimerRef.current = window.setTimeout(() => {
+        connectTimerRef.current = null;
+        client.close();
+        clientRef.current = null;
+        setStatus("closed");
+      }, 10000);
     }
     connectRef.current = connect;
     // 由主界面连接进来的会话先在控制界面里输密码，再发起连接
     if (gateDoneRef.current) connect();
     return () => {
+      if (connectTimerRef.current) {
+        window.clearTimeout(connectTimerRef.current);
+        connectTimerRef.current = null;
+      }
       clientRef.current?.close();
       clientRef.current = null;
     };
