@@ -4,10 +4,12 @@ mod clipboard;
 mod conpty;
 mod discovery;
 mod host;
+mod hevc;
 mod input;
 mod monitors;
 mod protocol;
 mod settings;
+mod sysstat;
 mod wallpaper;
 mod winapi;
 
@@ -725,6 +727,11 @@ fn fs_download_end(path: String) {
 }
 
 #[tauri::command]
+fn system_stats() -> sysstat::SysStats {
+    sysstat::sample()
+}
+
+#[tauri::command]
 fn hide_to_tray(app: tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -842,6 +849,7 @@ pub fn run() {
             fs_download_save,
             fs_download_chunk,
             fs_download_end,
+            system_stats,
             hide_to_tray,
             quit_app
         ])

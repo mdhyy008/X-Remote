@@ -15,6 +15,12 @@
 - **安全**：无密码 / 固定密码 / 一次性密码三种鉴权，可叠加双重认证验证码
 - **外观**：浅色 / 深色主题、多套配色、自定义背景、中英文界面
 
+## 截图
+
+| 主界面 | 屏幕控制 |
+| --- | --- |
+| ![主界面](docs/screenshots/main.jpg) | ![屏幕控制](docs/screenshots/control.jpg) |
+
 ## 技术栈
 
 - 桌面端：Tauri 2 + React 18 + TypeScript + Vite

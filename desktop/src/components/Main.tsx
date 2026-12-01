@@ -8,6 +8,7 @@ import { useApp } from "../lib/app-context";
 import { hashPin } from "../lib/pin";
 import ConnectionPage from "./ConnectionPage";
 import SettingsPage from "./SettingsPage";
+import SysMeter from "./SysMeter";
 
 type Tab = "connection" | "settings";
 
@@ -149,6 +150,7 @@ export default function Main() {
           </button>
         </nav>
         <div className="side-foot">
+          <SysMeter />
           <span className={"status " + (local?.hostRunning ? "on" : "off")}>
             {local?.controlling
               ? t("正在被控制")

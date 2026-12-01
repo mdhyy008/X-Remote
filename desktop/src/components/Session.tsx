@@ -18,6 +18,20 @@ function clamp01(v: number) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+const PRESET_LABEL: Record<string, string> = {
+  smooth: "流畅",
+  balance: "均衡",
+  hd: "高清",
+  ultra: "超高清",
+};
+const CODEC_LABEL: Record<string, string> = {
+  auto: "自研差分",
+  lossless: "无损瓦片差分",
+  webp: "WebP",
+  h264: "H.264 视频",
+  h265: "H.265 硬件",
+};
+
 const SCAN_CTRL = 0x1d;
 const SCAN_V = 0x2f;
 const PASTE_CHUNK = 384 * 1024;
@@ -125,6 +139,7 @@ function describeError(msg: string): { title: string; detail: string } {
 
 export interface SessionHandle {
   setPreset: (p: string) => void;
+  setCodec: (c: string) => void;
   selectMonitor: (id: number) => void;
   toggleFullscreen: () => void;
   toggleClickOnly: () => void;
@@ -169,6 +184,14 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [selected, setSelected] = useState(-1);
   const [preset, setPreset] = useState("hd");
+  const [codec, setCodec] = useState("auto");
+  const [codecs, setCodecs] = useState<string[]>(["auto", "lossless"]);
+  // 编码切换的尝试状态：pending 持续显示，ok/fail 短暂显示后自动消失
+  const [codecTry, setCodecTry] = useState<{
+    codec: string;
+    phase: "pending" | "ok" | "fail";
+    msg?: string;
+  } | null>(null);
   const [isFs, setIsFs] = useState(false);
   // 隐藏鼠标轨迹（默认开启）：没按住左右键时不转发鼠标轨迹；按住拖动时照常转发
   const [clickOnly, setClickOnly] = useState(true);
@@ -212,6 +235,19 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   const connectedOnceRef = useRef(false);
   // 连接超时计时器：10 秒内未建立连接则判定为无法连接
   const connectTimerRef = useRef<number | null>(null);
+  // H.264 视频解码器（WebCodecs VideoDecoder），仅在 codec=h264 时惰性创建
+  const decoderRef = useRef<any>(null);
+  const decoderKindRef = useRef<"h264" | "h265" | "">("");
+  // 视频帧时间戳（微秒），严格递增，WebCodecs 要求
+  const videoTsRef = useRef(0);
+  // 当前正在尝试切换到的编码（null 表示无切换进行中）
+  const codecTryRef = useRef<{ codec: string } | null>(null);
+  const codecRef = useRef("auto");
+  codecRef.current = codec;
+  const codecTryTimeoutRef = useRef(0);
+  const codecTryClearRef = useRef(0);
+  // 本机无法解码当前视频编码时置位，避免每帧重复重建解码器
+  const decFailRef = useRef(false);
 
   // 弹窗/菜单盖上来时把手上的按键放掉，避免被控端卡住
   useEffect(() => {
@@ -259,8 +295,8 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   }, []);
 
   useEffect(() => {
-    onStatusRef.current?.({ preset, monitors, selected, isFs, clickOnly });
-  }, [preset, monitors, selected, isFs, clickOnly]);
+    onStatusRef.current?.({ preset, monitors, selected, isFs, clickOnly, codec, codecs });
+  }, [preset, monitors, selected, isFs, clickOnly, codec, codecs]);
 
   useEffect(() => {
     glRef.current = null;
@@ -303,6 +339,128 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
     return glRef.current;
   }
 
+  function clearCodecTryTimers() {
+    if (codecTryTimeoutRef.current) {
+      window.clearTimeout(codecTryTimeoutRef.current);
+      codecTryTimeoutRef.current = 0;
+    }
+    if (codecTryClearRef.current) {
+      window.clearTimeout(codecTryClearRef.current);
+      codecTryClearRef.current = 0;
+    }
+  }
+
+  // 切换成功：显示「已切换：X」，短暂后自动消失
+  function finishCodecOk() {
+    const pending = codecTryRef.current;
+    if (!pending) return; // 没有进行中的切换（如已在用该编码），不打扰
+    codecTryRef.current = null;
+    clearCodecTryTimers();
+    setCodecTry({ codec: pending.codec, phase: "ok" });
+    codecTryClearRef.current = window.setTimeout(() => setCodecTry(null), 2200);
+  }
+
+  // 切换失败：显示失败原因；revert 为真时把选项与对端一并改回自研差分
+  function finishCodecFail(msg: string, revert: boolean) {
+    const pending = codecTryRef.current;
+    const codecId = pending?.codec ?? codecRef.current;
+    codecTryRef.current = null;
+    clearCodecTryTimers();
+    setCodecTry({ codec: codecId, phase: "fail", msg });
+    codecTryClearRef.current = window.setTimeout(() => setCodecTry(null), 4000);
+    if (revert && codecRef.current !== "auto") {
+      closeDecoder();
+      codecRef.current = "auto";
+      setCodec("auto");
+      clientRef.current?.setCodec("auto");
+    }
+  }
+
+  function closeDecoder() {
+    const d = decoderRef.current;
+    decoderRef.current = null;
+    decoderKindRef.current = "";
+    decFailRef.current = false;
+    videoTsRef.current = 0;
+    if (d) {
+      try {
+        d.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function drawVideoFrame(frame: any) {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const vw = frame.displayWidth || frame.codedWidth || 0;
+    const vh = frame.displayHeight || frame.codedHeight || 0;
+    if (vw && vh) {
+      statsAcc.current.w = vw;
+      statsAcc.current.h = vh;
+      const useGl = !!settingsRef.current?.textureRender;
+      if (useGl) {
+        const gl = ensureGl(canvas);
+        if (gl) gl.drawFull(frame, vw, vh);
+      } else {
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (ctx) {
+          if (canvas.width !== vw || canvas.height !== vh) {
+            canvas.width = vw;
+            canvas.height = vh;
+          }
+          ctx.drawImage(frame, 0, 0, vw, vh);
+        }
+      }
+      finishCodecOk();
+    }
+  }
+
+  // 惰性创建视频解码器（H.264 / H.265）；返回 null 表示当前环境不支持 WebCodecs
+  function ensureDecoder(kind: "h264" | "h265"): any | null {
+    if (decFailRef.current) return null;
+    const cur = decoderRef.current;
+    if (cur && decoderKindRef.current === kind) return cur;
+    closeDecoder();
+    const VD = (window as any).VideoDecoder;
+    if (!VD) {
+      decFailRef.current = true;
+      finishCodecFail(t("本机不支持视频解码，请切换其他编码"), true);
+      return null;
+    }
+    try {
+      const dec = new VD({
+        output: (frame: any) => {
+          try {
+            drawVideoFrame(frame);
+          } finally {
+            frame.close?.();
+          }
+        },
+        error: () => {
+          closeDecoder();
+          decFailRef.current = true;
+          finishCodecFail(t("视频解码失败，请切换其他编码"), true);
+        },
+      });
+      const config =
+        kind === "h265"
+          ? { codec: "hvc1.1.6.L120.B0", optimizeForLatency: true, hevc: { format: "annexb" } }
+          : { codec: "avc1.42E01E", optimizeForLatency: true, avc: { format: "annexb" } };
+      dec.configure(config);
+      decoderRef.current = dec;
+      decoderKindRef.current = kind;
+      return dec;
+    } catch {
+      decoderRef.current = null;
+      decoderKindRef.current = "";
+      decFailRef.current = true;
+      finishCodecFail(t("本机不支持该视频编码，请切换其他编码"), true);
+      return null;
+    }
+  }
+
   async function handleFrame(buf: ArrayBuffer) {
     if (buf.byteLength < 10) return;
     const dv = new DataView(buf);
@@ -319,6 +477,9 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
     const useGl = !!settingsRef.current?.textureRender;
 
     if (kind === 1) {
+      if ((flags & 4) !== 0 && codecRef.current !== "auto") {
+        finishCodecFail(t("该编码方式不可用，已回退到自研差分"), true);
+      }
       const bmp = await createImageBitmap(new Blob([payload], { type: "image/jpeg" }));
       if (useGl) {
         ensureGl(canvas)?.drawFull(bmp, w, h);
@@ -333,6 +494,44 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
         }
       }
       bmp.close?.();
+      return;
+    }
+
+    if (kind === 2) {
+      const bmp = await createImageBitmap(new Blob([payload], { type: "image/webp" }));
+      if (useGl) {
+        ensureGl(canvas)?.drawFull(bmp, w, h);
+      } else {
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (ctx) {
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          ctx.drawImage(bmp, 0, 0, w, h);
+        }
+      }
+      bmp.close?.();
+      finishCodecOk();
+      return;
+    }
+
+    if (kind === 3 || kind === 4) {
+      const dec = ensureDecoder(kind === 4 ? "h265" : "h264");
+      const Chunk = (window as any).EncodedVideoChunk;
+      if (!dec || !Chunk) return;
+      try {
+        videoTsRef.current += 33333; // 固定步长，严格递增
+        dec.decode(
+          new Chunk({
+            type: (flags & 2) !== 0 ? "key" : "delta",
+            timestamp: videoTsRef.current,
+            data: payload,
+          })
+        );
+      } catch {
+        /* 等待下一个关键帧 */
+      }
       return;
     }
 
@@ -379,6 +578,7 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   useEffect(() => {
     function connect() {
       clientRef.current?.close();
+      closeDecoder();
       if (connectTimerRef.current) {
         window.clearTimeout(connectTimerRef.current);
         connectTimerRef.current = null;
@@ -417,6 +617,15 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
           }
           setPreset("hd");
           client.setPreset("hd");
+          let list = w.codecs && w.codecs.length ? w.codecs : ["auto", "lossless"];
+          // 客户端不支持 WebCodecs 时移除视频编码，避免菜单出现死点
+          if (!("VideoDecoder" in window)) {
+            list = list.filter((x) => x !== "h264" && x !== "h265");
+          }
+          setCodecs(list);
+          const c = w.codec && list.includes(w.codec) ? w.codec : "auto";
+          setCodec(c);
+          client.setCodec(c);
           setStatus("connected");
         },
         onWaiting: () => {
@@ -488,6 +697,7 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
       }
       clientRef.current?.close();
       clientRef.current = null;
+      closeDecoder();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target.id, target.url, target.password, target.name]);
@@ -660,12 +870,36 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
   function chooseMonitor(id: number) {
     selectedRef.current = id;
     setSelected(id);
+    closeDecoder();
     clientRef.current?.selectMonitor(id);
   }
 
   function choosePreset(p: string) {
     setPreset(p);
     clientRef.current?.setPreset(p);
+    setNotice(`${t("画质")}：${t(PRESET_LABEL[p] || p)}`);
+  }
+
+  function chooseCodec(c: string) {
+    closeDecoder();
+    setCodec(c);
+    clientRef.current?.setCodec(c);
+    clearCodecTryTimers();
+    if (c === "auto" || c === "lossless") {
+      // 自研差分/无损不依赖外部编解码器，切换即生效
+      codecTryRef.current = null;
+      setCodecTry({ codec: c, phase: "ok" });
+      codecTryClearRef.current = window.setTimeout(() => setCodecTry(null), 2200);
+    } else {
+      // WebP/H.264/H.265：进入「尝试中」，等到首帧成功或收到回退/解码失败
+      codecTryRef.current = { codec: c };
+      setCodecTry({ codec: c, phase: "pending" });
+      codecTryTimeoutRef.current = window.setTimeout(() => {
+        if (codecTryRef.current?.codec === c) {
+          finishCodecFail(t("切换超时，未收到画面"), true);
+        }
+      }, 6000);
+    }
   }
 
   async function toggleFullscreen() {
@@ -884,6 +1118,7 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
 
   useImperativeHandle(ref, () => ({
     setPreset: choosePreset,
+    setCodec: chooseCodec,
     selectMonitor: chooseMonitor,
     toggleFullscreen: () => {
       void toggleFullscreen();
@@ -1105,6 +1340,28 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
 
         {notice && <div className="session-notice">{t(notice)}</div>}
 
+        {codecTry && (
+          <div
+            className={
+              "codec-status " +
+              codecTry.phase +
+              (codecTry.phase !== "pending" ? " clickable" : "")
+            }
+            onClick={() => {
+              if (codecTry.phase !== "pending") setCodecTry(null);
+            }}
+          >
+            {codecTry.phase === "pending" && <span className="codec-spin" />}
+            <span className="codec-status-text">
+              {codecTry.phase === "pending" &&
+                `${t("正在切换")}：${t(CODEC_LABEL[codecTry.codec] || codecTry.codec)}`}
+              {codecTry.phase === "ok" &&
+                `${t("已切换")}：${t(CODEC_LABEL[codecTry.codec] || codecTry.codec)}`}
+              {codecTry.phase === "fail" && (codecTry.msg ? t(codecTry.msg) : "")}
+            </span>
+          </div>
+        )}
+
         {rebootAsk && (
           <div className="modal-mask">
             <div className="modal">
@@ -1124,8 +1381,9 @@ const Session = forwardRef<SessionHandle, SessionProps>(function Session(
         {isFs && (
           <div className="session-menu-anchor">
             <SessionMenu
-              state={{ preset, monitors, selected, isFs, clickOnly }}
+              state={{ preset, monitors, selected, isFs, clickOnly, codec, codecs }}
               onPreset={choosePreset}
+              onCodec={chooseCodec}
               onMonitor={chooseMonitor}
               onClickOnly={() => setClickOnly((v) => !v)}
               onOpenChange={setFsMenuOpen}

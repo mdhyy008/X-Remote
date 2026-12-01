@@ -1,8 +1,15 @@
 use crate::winapi::{self, *};
+use openh264::encoder::{Encoder as H264Encoder, EncoderConfig, FrameType, RateControlMode, UsageType};
+use openh264::formats::{BgraSliceU8, YUVBuffer};
+use openh264::OpenH264API;
 use std::io::Write;
 
 const TILE: i32 = 32;
 const HEAVY_RATIO: f64 = 0.6;
+// flags bit1：视频帧为关键帧（IDR/I）
+const FLAG_KEY: u8 = 2;
+// flags bit2：请求的视频编码不可用，本帧已回退为整帧 JPEG
+const FLAG_FALLBACK: u8 = 4;
 
 /// GDI 抓屏器：把虚拟屏幕上的某个矩形缩放拷贝到内存 DIB（BGRA，上到下）。
 pub struct Capturer {
@@ -151,6 +158,13 @@ pub struct FrameEncoder {
     tiles: Vec<u8>,
     rgb: Vec<u8>,
     soft_buf: Vec<u8>,
+    rgba: Vec<u8>,
+    h264: Option<H264Encoder>,
+    h264_active: bool,
+    h264_frames: u32,
+    h264_buf: Vec<u8>,
+    h265: Option<crate::hevc::HevcEncoder>,
+    h265_buf: Vec<u8>,
 }
 
 impl FrameEncoder {
@@ -162,6 +176,13 @@ impl FrameEncoder {
             tiles: Vec::new(),
             rgb: Vec::new(),
             soft_buf: Vec::new(),
+            rgba: Vec::new(),
+            h264: None,
+            h264_active: false,
+            h264_frames: 0,
+            h264_buf: Vec::new(),
+            h265: None,
+            h265_buf: Vec::new(),
         }
     }
 
@@ -170,6 +191,10 @@ impl FrameEncoder {
         self.prev.clear();
         self.pw = 0;
         self.ph = 0;
+        self.h264 = None;
+        self.h264_active = false;
+        self.h264_frames = 0;
+        self.h265 = None;
     }
 
     pub fn encode(
@@ -178,11 +203,13 @@ impl FrameEncoder {
         w: u16,
         h: u16,
         jpeg_q: u8,
+        fps: u16,
         deflate: bool,
         soft: bool,
+        codec: &str,
     ) -> Vec<u8> {
         let mut soft_buf = std::mem::take(&mut self.soft_buf);
-        let out = self.encode_inner(cur, w, h, jpeg_q, deflate, soft, &mut soft_buf);
+        let out = self.encode_inner(cur, w, h, jpeg_q, fps, deflate, soft, codec, &mut soft_buf);
         self.soft_buf = soft_buf;
         out
     }
@@ -193,8 +220,10 @@ impl FrameEncoder {
         w: u16,
         h: u16,
         jpeg_q: u8,
+        fps: u16,
         deflate: bool,
         soft: bool,
+        codec: &str,
         soft_buf: &mut Vec<u8>,
     ) -> Vec<u8> {
         let w_i = w as i32;
@@ -202,6 +231,26 @@ impl FrameEncoder {
         if w_i <= 0 || h_i <= 0 || cur.len() < (w as usize) * (h as usize) * 4 {
             return Vec::new();
         }
+        let prev_h264_active = self.h264_active;
+        self.h264_active = codec == "h264";
+        // WebP / H.264 / H.265 都是整帧视频伴侣：不走瓦片差分，清空差分基准
+        if codec == "webp" || codec == "h264" || codec == "h265" {
+            self.prev.clear();
+            self.pw = 0;
+            self.ph = 0;
+        }
+        if codec == "webp" {
+            return self.encode_webp(cur, w, h, jpeg_q);
+        }
+        if codec == "h264" {
+            return self.encode_h264(cur, w, h, jpeg_q, fps, !prev_h264_active);
+        }
+        if codec == "h265" {
+            return self.encode_h265(cur, w, h, jpeg_q, fps);
+        }
+        // 无损模式：不做柔化、不回退 JPEG，始终走瓦片差分
+        let lossless = codec == "lossless";
+        let soft = soft && !lossless;
         if soft {
             soften_into(soft_buf, cur, w as usize, h as usize);
         }
@@ -256,7 +305,7 @@ impl FrameEncoder {
         self.tiles[0] = dc[0];
         self.tiles[1] = dc[1];
 
-        let heavy = prev.is_none() || (dirty as f64) > HEAVY_RATIO * tile_count as f64;
+        let heavy = !lossless && (prev.is_none() || (dirty as f64) > HEAVY_RATIO * tile_count as f64);
 
         // 保存当前帧作为下一次的基准
         self.prev.clear();
@@ -292,6 +341,152 @@ impl FrameEncoder {
         match enc.encode(&self.rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8) {
             Ok(_) => Some(out),
             Err(_) => None,
+        }
+    }
+
+    /// WebP 有损整帧：BGRA -> RGBA，按 jpeg_q 作为质量编码。
+    /// 失败时退回整帧 JPEG（kind 1），保证客户端始终能解。
+    fn encode_webp(&mut self, cur: &[u8], w: u16, h: u16, q: u8) -> Vec<u8> {
+        let n = (w as usize) * (h as usize);
+        self.rgba.clear();
+        self.rgba.reserve(n * 4);
+        for i in 0..n {
+            let p = i * 4;
+            self.rgba.push(cur[p + 2]);
+            self.rgba.push(cur[p + 1]);
+            self.rgba.push(cur[p]);
+            self.rgba.push(255);
+        }
+        let quality = q.clamp(1, 100) as f32;
+        let mem = webp::Encoder::from_rgba(&self.rgba, w as u32, h as u32).encode(quality);
+        if mem.is_empty() {
+            return self.jpeg_fallback(cur, w, h, q);
+        }
+        wrap(2, 0, w, h, &mem[..])
+    }
+
+    /// H.264（OpenH264 软件编码）整帧：BGRA -> I420 -> Annex-B。
+    /// 周期性（约 2 秒）强制关键帧，切换回本编码时首帧强制 IDR。
+    /// 失败退回整帧 JPEG（kind 1）。
+    fn encode_h264(
+        &mut self,
+        cur: &[u8],
+        w: u16,
+        h: u16,
+        q: u8,
+        fps: u16,
+        force_first: bool,
+    ) -> Vec<u8> {
+        // I420 要求宽高为偶数
+        let cw = (w & !1) as usize;
+        let ch = (h & !1) as usize;
+        if cw < 2 || ch < 2 {
+            return self.jpeg_fallback(cur, w, h, q);
+        }
+        if self.h264.is_none() {
+            let bitrate = (q.max(10) as u32) * 50_000;
+            let cfg = EncoderConfig::new()
+                .usage_type(UsageType::ScreenContentRealTime)
+                .rate_control_mode(RateControlMode::Bitrate)
+                .set_bitrate_bps(bitrate)
+                .max_frame_rate(fps.max(1) as f32)
+                // 远程桌面必须每帧输出：跳过静止帧会让客户端收不到画面而黑屏
+                .enable_skip_frame(false);
+            match H264Encoder::with_api_config(OpenH264API::from_source(), cfg) {
+                Ok(e) => {
+                    self.h264 = Some(e);
+                    self.h264_frames = 0;
+                }
+                Err(_) => return self.jpeg_fallback(cur, w, h, q),
+            }
+        }
+        // 需要偶数裁剪时拷到复用缓冲，避免每帧新建
+        let need_crop = (cw as u16) != w || (ch as u16) != h;
+        let src: &[u8] = if need_crop {
+            let stride = w as usize * 4;
+            let cstride = cw * 4;
+            self.h264_buf.clear();
+            self.h264_buf.reserve(cw * ch * 4);
+            for y in 0..ch {
+                let s = y * stride;
+                self.h264_buf.extend_from_slice(&cur[s..s + cstride]);
+            }
+            &self.h264_buf[..]
+        } else {
+            cur
+        };
+        let yuv = YUVBuffer::from_rgb_source(BgraSliceU8::new(src, (cw, ch)));
+        self.h264_frames = self.h264_frames.wrapping_add(1);
+        let interval = (fps.max(1) as u32).saturating_mul(2);
+        let mut bs: Vec<u8> = Vec::new();
+        let key: bool;
+        if let Some(enc) = self.h264.as_mut() {
+            if force_first || (interval > 0 && self.h264_frames % interval == 0) {
+                enc.force_intra_frame();
+            }
+            match enc.encode(&yuv) {
+                Ok(stream) => {
+                    key = matches!(stream.frame_type(), FrameType::IDR | FrameType::I);
+                    stream.write_vec(&mut bs);
+                }
+                Err(_) => {
+                    self.h264 = None;
+                    return self.jpeg_fallback(cur, w, h, q);
+                }
+            }
+        } else {
+            return self.jpeg_fallback(cur, w, h, q);
+        }
+        if bs.is_empty() {
+            return Vec::new();
+        }
+        wrap(3, if key { FLAG_KEY } else { 0 }, w, h, &bs)
+    }
+
+    /// H.265（Media Foundation 硬件编码）整帧：BGRA -> NV12 -> Annex-B。
+    /// 没有可用硬件编码器时退回整帧 JPEG（kind 1）。
+    fn encode_h265(&mut self, cur: &[u8], w: u16, h: u16, q: u8, fps: u16) -> Vec<u8> {
+        let cw = (w & !1) as usize;
+        let ch = (h & !1) as usize;
+        if cw < 2 || ch < 2 {
+            return self.jpeg_fallback(cur, w, h, q);
+        }
+        if self.h265.is_none() {
+            let bitrate = (q.max(10) as u32) * 60_000;
+            match crate::hevc::HevcEncoder::new(cw as u32, ch as u32, fps.max(1) as u32, bitrate) {
+                Some(e) => self.h265 = Some(e),
+                None => return self.jpeg_fallback(cur, w, h, q),
+            }
+        }
+        let need_crop = (cw as u16) != w || (ch as u16) != h;
+        let src: &[u8] = if need_crop {
+            let stride = w as usize * 4;
+            let cstride = cw * 4;
+            self.h265_buf.clear();
+            self.h265_buf.reserve(cw * ch * 4);
+            for y in 0..ch {
+                let s = y * stride;
+                self.h265_buf.extend_from_slice(&cur[s..s + cstride]);
+            }
+            &self.h265_buf[..]
+        } else {
+            cur
+        };
+        let result = match self.h265.as_mut() {
+            Some(enc) => enc.encode(src),
+            None => None,
+        };
+        match result {
+            Some((bs, key)) if !bs.is_empty() => wrap(4, if key { FLAG_KEY } else { 0 }, w, h, &bs),
+            _ => return self.jpeg_fallback(cur, w, h, q),
+        }
+    }
+
+    /// 请求的视频编码不可用时的回退帧：整帧 JPEG，并置 FLAG_FALLBACK 告知客户端。
+    fn jpeg_fallback(&mut self, cur: &[u8], w: u16, h: u16, q: u8) -> Vec<u8> {
+        match self.encode_jpeg(cur, w as i32, h as i32, q) {
+            Some(j) => wrap(1, FLAG_FALLBACK, w, h, &j),
+            None => Vec::new(),
         }
     }
 }
@@ -356,4 +551,89 @@ fn wrap(kind: u8, flags: u8, w: u16, h: u16, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(payload);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(w: usize, h: usize) -> Vec<u8> {
+        let mut v = vec![0u8; w * h * 4];
+        for i in 0..w * h {
+            let x = (i % w) as u8;
+            let y = (i / w) as u8;
+            v[i * 4] = x;
+            v[i * 4 + 1] = y;
+            v[i * 4 + 2] = x ^ y;
+            v[i * 4 + 3] = 255;
+        }
+        v
+    }
+
+    #[test]
+    fn webp_encodes_full_frame() {
+        let (w, h) = (64u16, 48u16);
+        let buf = sample(w as usize, h as usize);
+        let mut e = FrameEncoder::new();
+        let out = e.encode(&buf, w, h, 80, 30, false, false, "webp");
+        assert_eq!(out[0], 2, "kind=webp");
+        assert_eq!(&out[10..14], b"RIFF");
+        assert_eq!(&out[18..22], b"WEBP");
+    }
+
+    #[test]
+    fn h264_produces_annexb_keyframe() {
+        let (w, h) = (64u16, 48u16);
+        let buf = sample(w as usize, h as usize);
+        let mut e = FrameEncoder::new();
+        let out = e.encode(&buf, w, h, 80, 30, false, false, "h264");
+        assert_eq!(out[0], 3, "kind=h264");
+        assert!(out[1] & FLAG_KEY != 0, "first frame is keyframe");
+        let payload = &out[10..];
+        assert!(
+            payload.windows(4).any(|s| s == [0, 0, 0, 1]),
+            "annex-b start code"
+        );
+        let mut has_sps = false;
+        for i in 0..payload.len().saturating_sub(5) {
+            if payload[i..i + 4] == [0, 0, 0, 1] && payload[i + 4] & 0x1f == 7 {
+                has_sps = true;
+                break;
+            }
+        }
+        assert!(has_sps, "SPS present in stream");
+    }
+
+    #[test]
+    fn h264_roundtrip_decodes() {
+        use openh264::decoder::Decoder;
+        use openh264::formats::YUVSource;
+        let (w, h) = (128u16, 96u16);
+        let mut buf = sample(w as usize, h as usize);
+        let mut e = FrameEncoder::new();
+        let mut dec = Decoder::new().unwrap();
+        let mut decoded_dims: Option<(usize, usize)> = None;
+        let mut profile_idc = 0u8;
+        for f in 0..6u8 {
+            // 制造画面变化，避免被当作重复帧
+            buf[0] = buf[0].wrapping_add(f.wrapping_mul(7));
+            let out = e.encode(&buf, w, h, 80, 30, false, false, "h264");
+            assert_eq!(out[0], 3, "kind=h264");
+            let payload = &out[10..];
+            if profile_idc == 0 {
+                for i in 0..payload.len().saturating_sub(6) {
+                    if payload[i..i + 4] == [0, 0, 0, 1] && payload[i + 4] & 0x1f == 7 {
+                        profile_idc = payload[i + 5];
+                        break;
+                    }
+                }
+            }
+            if let Ok(Some(frame)) = dec.decode(payload) {
+                decoded_dims = Some(frame.dimensions());
+            }
+        }
+        eprintln!("H264 SPS profile_idc={}", profile_idc);
+        let (dw, dh) = decoded_dims.expect("stream decodes to a frame");
+        assert_eq!((dw as u16, dh as u16), (w, h));
+    }
 }

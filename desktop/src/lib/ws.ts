@@ -129,6 +129,10 @@ export class RemoteClient {
     this.send({ t: "setPreset", preset });
   }
 
+  setCodec(codec: string) {
+    this.send({ t: "setCodec", codec });
+  }
+
   move(x: number, y: number) {
     this.send({ t: "input", ev: { k: "move", x, y } });
   }

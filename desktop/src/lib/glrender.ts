@@ -103,7 +103,7 @@ export class GlRenderer {
     );
   }
 
-  drawFull(bitmap: ImageBitmap, w: number, h: number) {
+  drawFull(bitmap: TexImageSource, w: number, h: number) {
     this.resize(w, h);
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);

@@ -280,6 +280,7 @@ export default function ControlWindow() {
             <SessionMenu
               state={statuses[activeId]}
               onPreset={(p) => refs.current[activeId]?.setPreset(p)}
+              onCodec={(c) => refs.current[activeId]?.setCodec(c)}
               onMonitor={(id) => refs.current[activeId]?.selectMonitor(id)}
               onClickOnly={() => refs.current[activeId]?.toggleClickOnly()}
               onFullscreen={() => refs.current[activeId]?.toggleFullscreen()}

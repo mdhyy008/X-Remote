@@ -83,6 +83,8 @@ export interface Welcome {
   tile: number;
   canDeflate: boolean;
   preset: string;
+  codec?: string;
+  codecs?: string[];
 }
 
 export interface ServerError {

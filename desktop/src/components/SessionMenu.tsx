@@ -3,10 +3,18 @@ import type { MonitorInfo } from "../lib/types";
 import { useApp } from "../lib/app-context";
 
 const PRESETS = [
-  { v: "smooth", l: "流畅", fps: 60 },
-  { v: "balance", l: "均衡", fps: 30 },
-  { v: "hd", l: "高清", fps: 30 },
-  { v: "ultra", l: "超高清", fps: 60 },
+  { v: "smooth", l: "流畅", fps: 60, d: "60 FPS · 低画质 · 细节柔化，省带宽" },
+  { v: "balance", l: "均衡", fps: 30, d: "30 FPS · 中等画质，默认推荐" },
+  { v: "hd", l: "高清", fps: 30, d: "30 FPS · 高画质，细节清晰" },
+  { v: "ultra", l: "超高清", fps: 60, d: "60 FPS · 最高画质，带宽最高" },
+];
+
+const CODECS = [
+  { v: "auto", l: "自研差分", d: "瓦片差分 + 整帧 JPEG 混合，默认" },
+  { v: "lossless", l: "无损瓦片差分", d: "逐像素无损，仅传变化块，带宽略高" },
+  { v: "webp", l: "WebP", d: "有损整帧，压缩率高于 JPEG" },
+  { v: "h264", l: "H.264 视频", d: "视频流编码，动态画面更流畅" },
+  { v: "h265", l: "H.265 硬件", d: "硬件编码省带宽，需显卡与解码支持" },
 ];
 
 export interface MenuState {
@@ -15,6 +23,8 @@ export interface MenuState {
   selected: number;
   isFs: boolean;
   clickOnly: boolean;
+  codec: string;
+  codecs: string[];
 }
 
 function DotsIcon() {
@@ -46,6 +56,7 @@ function CheckIcon() {
 export default function SessionMenu({
   state,
   onPreset,
+  onCodec,
   onMonitor,
   onClickOnly,
   onFullscreen,
@@ -57,6 +68,7 @@ export default function SessionMenu({
 }: {
   state: MenuState;
   onPreset: (p: string) => void;
+  onCodec: (c: string) => void;
   onMonitor: (id: number) => void;
   onClickOnly: () => void;
   onFullscreen: () => void;
@@ -67,7 +79,7 @@ export default function SessionMenu({
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [sub, setSub] = useState<"quality" | "monitor" | null>(null);
+  const [sub, setSub] = useState<"quality" | "codec" | "monitor" | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
   const { t } = useApp();
 
@@ -121,11 +133,11 @@ export default function SessionMenu({
               <CaretIcon />
             </span>
             {sub === "quality" && (
-              <div className="ctx-sub">
+              <div className="ctx-sub wide">
                 {PRESETS.map((p) => (
                   <button
                     key={p.v}
-                    className={"ctx-item" + (state.preset === p.v ? " active" : "")}
+                    className={"ctx-item mline-item" + (state.preset === p.v ? " active" : "")}
                     onClick={(e) => {
                       e.stopPropagation();
                       onPreset(p.v);
@@ -133,9 +145,9 @@ export default function SessionMenu({
                       setSub(null);
                     }}
                   >
-                    <span>
-                      {t(p.l)}
-                      <em className="ctx-fps">{p.fps} FPS</em>
+                    <span className="mline-text">
+                      <span className="mline-name">{t(p.l)}</span>
+                      <span className="mline-desc">{t(p.d)}</span>
                     </span>
                     {state.preset === p.v && (
                       <span className="ctx-check">
@@ -144,6 +156,55 @@ export default function SessionMenu({
                     )}
                   </button>
                 ))}
+              </div>
+            )}
+          </div>
+
+          <div
+            className={"ctx-item has-sub" + (sub === "codec" ? " open" : "")}
+            onMouseEnter={() => setSub("codec")}
+            onClick={() => setSub((s) => (s === "codec" ? null : "codec"))}
+          >
+            <span>{t("编码方式")}</span>
+            <span className="caret">
+              <CaretIcon />
+            </span>
+            {sub === "codec" && (
+              <div className="ctx-sub wide">
+                {CODECS.map((c) => {
+                  const available = state.codecs.includes(c.v);
+                  return (
+                    <button
+                      key={c.v}
+                      className={
+                        "ctx-item mline-item" +
+                        (state.codec === c.v ? " active" : "") +
+                        (available ? "" : " disabled")
+                      }
+                      disabled={!available}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!available) return;
+                        onCodec(c.v);
+                        setOpen(false);
+                        setSub(null);
+                      }}
+                    >
+                      <span className="mline-text">
+                        <span className="mline-name">
+                          {t(c.l)}
+                          {!available && <em className="ctx-fps">{t("不可用")}</em>}
+                        </span>
+                        <span className="mline-desc">{t(c.d)}</span>
+                      </span>
+                      {state.codec === c.v && (
+                        <span className="ctx-check">
+                          <CheckIcon />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

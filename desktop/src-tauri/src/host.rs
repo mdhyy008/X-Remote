@@ -1,7 +1,9 @@
 use crate::capture::{Capturer, FrameEncoder};
 use crate::input;
 use crate::monitors;
-use crate::protocol::{normalize_preset, preset_params, ClientMsg, InputEvent, TILE};
+use crate::protocol::{
+    normalize_codec, normalize_preset, preset_params, supported_codecs, ClientMsg, InputEvent, TILE,
+};
 use crate::settings::{self, Settings};
 use crate::wallpaper;
 use crate::winapi::RECT;
@@ -28,6 +30,7 @@ enum OutMsg {
 struct ConnState {
     monitor_id: u32,
     preset: String,
+    codec: String,
 }
 
 static CONFIRM_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -412,6 +415,8 @@ async fn conn_main(
         "tile": TILE,
         "canDeflate": true,
         "preset": preset,
+        "codec": "auto",
+        "codecs": supported_codecs(),
     });
     if write
         .send(Message::Text(welcome.to_string().into()))
@@ -432,6 +437,7 @@ async fn conn_main(
     let state = Arc::new(Mutex::new(ConnState {
         monitor_id: primary,
         preset,
+        codec: "auto".to_string(),
     }));
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutMsg>();
     let stop = Arc::new(AtomicBool::new(false));
@@ -483,6 +489,11 @@ async fn conn_main(
                         ClientMsg::SetPreset { preset } => {
                             if let Ok(mut s) = state.lock() {
                                 s.preset = normalize_preset(&preset);
+                            }
+                        }
+                        ClientMsg::SetCodec { codec } => {
+                            if let Ok(mut s) = state.lock() {
+                                s.codec = normalize_codec(&codec);
                             }
                         }
                         ClientMsg::Input { ev } => {
@@ -1255,9 +1266,9 @@ fn capture_loop(
     let mut cached: Option<monitors::MonitorInfo> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        let (mid, preset) = {
+        let (mid, preset, codec) = {
             let s = state.lock().unwrap();
-            (s.monitor_id, s.preset.clone())
+            (s.monitor_id, s.preset.clone(), s.codec.clone())
         };
         let (max_w, fps, q, soft) = preset_params(&preset);
         if mid != cached_id {
@@ -1275,7 +1286,7 @@ fn capture_loop(
                     bottom: mon.y + mon.h,
                 };
                 if let Some((w, h, buf)) = cap.capture(rect, max_w) {
-                    let frame = enc.encode(buf, w, h, q, true, soft);
+                    let frame = enc.encode(buf, w, h, q, fps, true, soft, &codec);
                     if !frame.is_empty() && tx.send(OutMsg::Frame(frame)).is_err() {
                         break;
                     }

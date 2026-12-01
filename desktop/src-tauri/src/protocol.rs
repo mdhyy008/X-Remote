@@ -23,6 +23,9 @@ pub enum ClientMsg {
     SetPreset {
         preset: String,
     },
+    SetCodec {
+        codec: String,
+    },
     Input {
         ev: InputEvent,
     },
@@ -125,4 +128,21 @@ pub fn normalize_preset(preset: &str) -> String {
         "smooth" | "balance" | "hd" | "ultra" => preset.to_string(),
         _ => "balance".to_string(),
     }
+}
+
+/// 画面编码方式：auto = 现有瓦片差分 + 整帧 JPEG 混合。
+pub fn normalize_codec(codec: &str) -> String {
+    match codec {
+        "auto" | "lossless" | "webp" | "h264" | "h265" => codec.to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+/// 被控端当前支持的编码方式（h265 需有可用硬件编码器）。
+pub fn supported_codecs() -> Vec<&'static str> {
+    let mut v = vec!["auto", "lossless", "webp", "h264"];
+    if crate::hevc::available() {
+        v.push("h265");
+    }
+    v
 }
